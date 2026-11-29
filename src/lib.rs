@@ -35,3 +35,8 @@ pub mod local_activation;
 
 mod site_correlation;
 pub use site_correlation::{DeclaredSiteMap, SiteKey, SiteMatch};
+
+#[cfg(feature = "artifact-binding")]
+mod artifact_binding;
+#[cfg(feature = "artifact-binding")]
+pub use artifact_binding::ByteMatchedSiteMap;

@@ -8,3 +8,11 @@ A bounded v1 capture is parsed once, with the same parser as the summary API. In
 Timeline queries use exact instance, boot, actor and incarnation, a mandatory limit of 1..1000, and an exclusive sequence cursor. This is local observed order, not cross-stream time or causal order. The public API returns typed host rows, not arbitrary SQL. Returned site ordinals remain unresolved, provenance unverified and completeness unknown. A cumulative database size cap, retention, schema fingerprint, verified artifact joins, CLI/web/MCP adapters and backend qualification are future work. Capture summary counts are per input, not lifetime totals.
 
 `cargo test --features sqlite-store` and release equivalent exercise the actual Rust adapter. No compiled results are claimed until CI executes. The schema and model do not establish concrete runtime correctness.
+
+## Offline CLI
+
+`cargo run --features sqlite-store -- ingest-v1 events.sqlite < capture.tsv`
+
+`cargo run --features sqlite-store -- timeline events.sqlite i b a 0 - 100`
+
+Timeline uses a read-only connection; it cannot create the database. The cursor is exclusive, including the maximum u64 terminal case. The command emits bounded TSV with explicit evidence limitations. The independent Python schema exercise (`python3 formal/sqlite_store_reference.py`) tests persistence, ordering, pagination, constraints and rollback; it does not execute the Rust adapter.

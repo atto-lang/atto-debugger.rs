@@ -22,3 +22,5 @@ jobs:
       - run: node formal/virtual_clock_replay_model.mjs
       - run: node formal/timer_tie_cancel_model.mjs
       - run: node formal/event_identity_model.mjs
+      - run: python3 formal/sqlite_store_reference.py
+      - run: python3 -O formal/sqlite_store_reference.py

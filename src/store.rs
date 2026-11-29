@@ -1,7 +1,7 @@
 //! Optional host-only SQLite persistence. Local application-owned database only.
 use crate::event_v1::parse_capture;
 use crate::EventSummary;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{io::BufRead, path::Path};
 
 const SCHEMA: &str = include_str!("schema.sql");
@@ -26,6 +26,14 @@ impl Store {
     /// Unknown schema versions are rejected; no automatic migration.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         Self::initialize(Connection::open(path).map_err(db)?)
+    }
+    /// Open an existing application-owned store without creating or modifying it.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, String> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(db)?;
+        conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(db)?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
+        if version != 1 { return Err("unsupported store version".into()); }
+        Ok(Self { conn })
     }
     pub fn memory() -> Result<Self, String> {
         Self::initialize(Connection::open_in_memory().map_err(db)?)
@@ -98,12 +106,15 @@ impl Store {
         incarnation: u64, after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
         if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
         let inc = incarnation.to_be_bytes();
-        let cursor = after.map(u64::to_be_bytes);
+        let cursor = match after {
+            Some(n) => match n.checked_add(1) { Some(next) => next, None => return Ok(Vec::new()) },
+            None => 0,
+        }.to_be_bytes();
         let mut stmt = self.conn.prepare(
-            "SELECT sequence,kind,site FROM events WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 AND (?5 IS NULL OR sequence>?5) ORDER BY sequence LIMIT ?6"
+            "SELECT sequence,kind,site FROM events WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 AND sequence>=?5 ORDER BY sequence LIMIT ?6"
         ).map_err(db)?;
         let mut rows = stmt.query(params![instance,boot,actor,&inc[..],
-            cursor.as_ref().map(|s| &s[..]),limit as i64]).map_err(db)?;
+            &cursor[..],limit as i64]).map_err(db)?;
         let mut out = Vec::new();
         while let Some(r) = rows.next().map_err(db)? {
             let sequence = unpack(r.get(0).map_err(db)?)?;

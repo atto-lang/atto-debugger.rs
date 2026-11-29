@@ -35,7 +35,7 @@ pub(crate) fn check(reader: impl BufRead) -> Result<usize, String> {
             return Err("invalid identity".into());
         }
         let current = (*run, *build);
-        if identity.get_or_insert(current) != &current { return Err("mixed run identity".into()); }
+        if *identity.get_or_insert(current) != current { return Err("mixed run identity".into()); }
         let seq = decimal(ordinal)?;
         if match sequence { None => seq != 0, Some(p) => p.checked_add(1) != Some(seq) } {
             return Err("missing or reordered ordinal".into());
@@ -44,6 +44,7 @@ pub(crate) fn check(reader: impl BufRead) -> Result<usize, String> {
         match *action {
             "enter" => {
                 if active.contains_key(*space) { return Err("overlapping turns in memory space".into()); }
+                if active.values().any(|(t, _)| *t == *thread) { return Err("overlapping flat turns on one thread".into()); }
                 if !used_turns.insert((*space, *turn)) { return Err("reused turn identity".into()); }
                 active.insert(*space, (*thread, *turn));
             }
@@ -78,6 +79,7 @@ mod tests {
     fn rejects_overlap_gap_duplicate_and_unfinished() {
         for rows in [
             vec![row(0,"a","t1","x","enter"),row(1,"a","t2","y","enter")],
+            vec![row(0,"a","t1","x","enter"),row(1,"b","t1","y","enter")],
             vec![row(0,"a","t1","x","enter"),row(2,"a","t1","x","exit")],
             vec![row(0,"a","t1","x","enter"),row(1,"a","t2","x","exit")],
             vec![row(0,"a","t1","x","enter")],

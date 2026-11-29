@@ -187,6 +187,13 @@ mod tests {
         assert!(ByteMatchedSiteMap::from_bytes(other, ARTIFACT, MANIFEST, map.as_bytes()).is_err());
         let changed = map.replace(&facts, &"0".repeat(64));
         assert!(ByteMatchedSiteMap::from_bytes(id.clone(), ARTIFACT, MANIFEST, changed.as_bytes()).is_err());
+        // A self-consistent new declaration is not authentication. Its new
+        // fact pin must still be checked against a real local index snapshot.
+        let changed_id = identity(changed.as_bytes());
+        let changed_map = ByteMatchedSiteMap::from_bytes(changed_id.clone(), ARTIFACT, MANIFEST, changed.as_bytes()).unwrap();
+        let IndexLookupState::Request(changed_request) = changed_map.index_lookup(&changed_id, Some(0)).unwrap() else { panic!("expected request"); };
+        assert_eq!(changed_request.facts, "0".repeat(64));
+        assert!(changed_map.index_lookup(&id, Some(0)).is_err());
         let bad = map.replace(&config, "bad");
         assert!(ByteMatchedSiteMap::from_bytes(identity(bad.as_bytes()), ARTIFACT, MANIFEST, bad.as_bytes()).is_err());
     }

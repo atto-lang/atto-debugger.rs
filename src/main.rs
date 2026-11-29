@@ -54,7 +54,7 @@ fn main() {
         return;
     }
     if args != ["summarize"] {
-        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger compare-guest < receipts.tsv | atto-debugger check-space-turns < turns.tsv | atto-debugger plan-launch --capability=dynamic [--debugger]");
+        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger summarize-v1 < capture.tsv | atto-debugger compare-guest < receipts.tsv | atto-debugger check-space-turns < turns.tsv | atto-debugger plan-launch --capability=dynamic [--debugger]");
         std::process::exit(2);
     }
     match summarize(io::stdin().lock()) {

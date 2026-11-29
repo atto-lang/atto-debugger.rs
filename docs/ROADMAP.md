@@ -1,0 +1,23 @@
+# Diagnostic roadmap
+
+## P0 offline foundation
+The prototype reads bounded TSV from standard input and counts observed events per instance/boot/build and actor incarnation. It does not authenticate event provenance, prove causality, infer missing transitions, or qualify any backend. The TSV is a prototype, not a stable wire contract. CLI usage: cargo run -- summarize < capture.tsv. Build and tests: cargo test and cargo test --release.
+
+## P1 event semantics and compiler ABI
+Define shared versioned semantic IDs and exact build/map bindings with AttoIndex and AttoCoverage. Record observed supervisor notices, restarts, actor incarnation, cancellation and termination, mailbox admission/dequeue/drop and scheduler delay. Distinguish attempted vs committed events, local order vs causal order, and instrumentation loss vs application loss. No raw payloads or unrestricted state inspection. Create deterministic synthetic actor fixtures and differential AOT tests across compiler backends.
+
+## P2 interfaces and evidence
+Typed read-only CLI, local web console and stdio MCP share a bounded query core. Provide supervisor tree, incident timeline, observed message edges, missing-evidence diagnostics, static source mapping, coverage-gap correlation and exportable incident reports. Validate provenance and privacy before storage. Do not treat a counter hit or timestamp ordering as causal proof.
+
+## P3 opt-in operational observability
+Use established authenticated telemetry infrastructure for explicitly enrolled instances; no default exposed debugger listener. Read-only sessions are the default; define operator-owned authorization, redaction, resource budgets, expiry and audit for enabling precompiled diagnostic settings. Synthetic/staging validation precedes production. Fleet UI displays each enrolled instance's compatibility and observation status; partial fleet state remains explicit.
+
+Canary observation: use approved pseudonymous request cohorts, tenant isolation, bounded time and sampling budgets. Never change application logic or expose customer payloads. Cross-actor propagation must preserve scope and not cross tenant boundaries. Prefer pre-existing application-level feature flag deployment for functional behavior changes, separate from debugging.
+
+## P4 formal methods
+Model stream identity, actor reincarnation, observation loss, noninterference, diagnostic expiry, authorization separation and bounded buffering. Check safety and conditional liveness under explicit scheduler/network assumptions. Mutation tests must detect stale incarnation joins, false completeness, unauthorized observations and loss misclassification. A finite model is not a proof of compiler lowering or arbitrary execution.
+
+## P5 optional host-side JIT
+Consider optimization of bounded analysis over exported events in a separate host process only, after measuring interpreter or AOT query performance. Sealed guest AOT remains independent. No runtime guest code injection or remote expression execution.
+
+No production attachment, web/MCP server, formal proof, compiler hooks, or backend parity is implemented by the initial offline prototype.

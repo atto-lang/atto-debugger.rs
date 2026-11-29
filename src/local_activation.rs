@@ -1,16 +1,15 @@
-//! Single-owner, in-process diagnostic recording for synthetic host fixtures.
-//! The caller is trusted Rust host code; this is not an authorization boundary.
-//! No networking, guest state inspection, or cross-thread publication is provided.
+//! Single-owner synthetic host fixture. No guest hooks, transport, remote
+//! operations, real authorization, or concurrent publication. Session labels
+//! are bookkeeping values, not credentials.
+use crate::activation::{self, Capability, Controller, Disable, Enable, Generation, Phase, SessionId};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind { ActorStarted, ActorStopped, MailboxPressure, SchedulerDelay }
-
 impl Kind {
     fn bit(self) -> u8 {
-        match self {
-            Self::ActorStarted => 1, Self::ActorStopped => 2,
-            Self::MailboxPressure => 4, Self::SchedulerDelay => 8,
-        }
+        match self { Self::ActorStarted => 1, Self::ActorStopped => 2,
+            Self::MailboxPressure => 4, Self::SchedulerDelay => 8 }
     }
 }
 
@@ -26,204 +25,277 @@ impl Mask {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Event {
-    pub kind: Kind,
-    pub actor: u64,
-    pub incarnation: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Phase { Dormant, Active }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Error { Unsupported, EmptyMask, AlreadyActive, GenerationExhausted }
+pub struct Event { pub kind: Kind, pub actor: u64, pub incarnation: u64 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Record { Stored, Disabled, Stale, Filtered, Full }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Status {
-    pub phase: Phase,
-    pub generation: u64,
-    pub pending: usize,
-    pub dropped: u64,
-    pub loss_saturated: bool,
+pub enum Error { Lifecycle(activation::Error), EmptyMask, ReceiptPending }
+impl From<activation::Error> for Error {
+    fn from(e: activation::Error) -> Self { Self::Lifecycle(e) }
 }
 
-/// Fixed-capacity buffer; initialized by the host, with no allocation per record.
-/// A generation is a local bookkeeping label, not a session credential.
-/// Generations are unique only within this controller's lifetime.
-pub struct LocalDiagnostics<const N: usize> {
-    supported: bool,
-    phase: Phase,
-    generation: u64,
-    mask: Mask,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Accounting { pub retained: usize, pub dropped: u64, pub loss_saturated: bool }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Retirement { pub session: SessionId, pub accounting: Accounting }
+
+/// Passive bounded storage. The Controller alone determines lifecycle.
+struct Buffer<const N: usize> {
     events: [Option<Event>; N],
-    used: usize,
-    dropped: u64,
-    loss_saturated: bool,
+    accounting: Accounting,
 }
-
-impl<const N: usize> LocalDiagnostics<N> {
-    pub const fn new(supported: bool) -> Self {
-        Self {
-            supported, phase: Phase::Dormant, generation: 0,
-            mask: Mask::NONE, events: [None; N], used: 0,
-            dropped: 0, loss_saturated: false,
-        }
+impl<const N: usize> Buffer<N> {
+    fn new() -> Self {
+        Self { events: [None; N], accounting: Accounting {
+            retained: 0, dropped: 0, loss_saturated: false } }
     }
-
-    /// Common operation for a trusted host's startup and runtime paths.
-    /// No listener is opened and no authority is granted.
-    pub fn enable(&mut self, mask: Mask) -> Result<u64, Error> {
-        if !self.supported { return Err(Error::Unsupported); }
-        if mask == Mask::NONE { return Err(Error::EmptyMask); }
-        if self.phase == Phase::Active {
-            return if self.mask == mask { Ok(self.generation) } else { Err(Error::AlreadyActive) };
-        }
-        let generation = self.generation.checked_add(1).ok_or(Error::GenerationExhausted)?;
-        self.generation = generation;
-        self.mask = mask;
-        self.phase = Phase::Active;
-        Ok(generation)
-    }
-
-    /// Retire this local recording epoch; discard retained records.
-    /// Returns final accounting so shutdown does not silently lose the loss count.
-    /// No OS resources or concurrent writers exist in this reference implementation.
-    pub fn disable(&mut self) -> Status {
-        let previous = self.status();
-        self.phase = Phase::Dormant;
-        self.mask = Mask::NONE;
-        self.events.fill(None);
-        self.used = 0;
-        self.dropped = 0;
-        self.loss_saturated = false;
-        previous
-    }
-
-    pub fn status(&self) -> Status {
-        Status { phase: self.phase, generation: self.generation,
-            pending: self.used, dropped: self.dropped, loss_saturated: self.loss_saturated }
-    }
-
-    /// Drop newest on full; never overwrite retained observations.
-    pub fn record(&mut self, generation: u64, event: Event) -> Record {
-        if self.phase != Phase::Active { return Record::Disabled; }
-        if generation != self.generation { return Record::Stale; }
-        if !self.mask.includes(event.kind) { return Record::Filtered; }
-        if self.used == N {
-            match self.dropped.checked_add(1) {
-                Some(count) => self.dropped = count,
-                None => self.loss_saturated = true,
+    fn push(&mut self, e: Event) -> Record {
+        if self.accounting.retained == N {
+            match self.accounting.dropped.checked_add(1) {
+                Some(count) => self.accounting.dropped = count,
+                None => self.accounting.loss_saturated = true,
             }
             return Record::Full;
         }
-        self.events[self.used] = Some(event);
-        self.used += 1;
+        self.events[self.accounting.retained] = Some(e);
+        self.accounting.retained += 1;
         Record::Stored
     }
+    fn clear(&mut self) -> Accounting {
+        let prior = self.accounting;
+        self.events.fill(None);
+        self.accounting = Accounting { retained: 0, dropped: 0, loss_saturated: false };
+        prior
+    }
+}
 
-    /// Borrow only observations in the current local epoch.
-    /// The exclusive mutable borrow required by disable/record prevents
-    /// a retained slice from surviving an epoch change in safe Rust.
-    pub fn observations(&self, generation: u64) -> Option<&[Option<Event>]> {
-        (self.phase == Phase::Active && self.generation == generation)
-            .then_some(&self.events[..self.used])
+/// The local fixture joins the lifecycle controller to a passive recording
+/// buffer. Only synthetic fixture events may be supplied. Exclusive host
+/// ownership serializes calls. No external resources or writers exist.
+pub struct LocalFixture<const N: usize> {
+    controller: Controller,
+    buffer: Buffer<N>,
+    scope: Option<(SessionId, Mask)>,
+    retired: Option<Retirement>,
+}
+
+impl<const N: usize> LocalFixture<N> {
+    pub fn new(capability: Capability) -> Self {
+        Self { controller: Controller::new(capability), buffer: Buffer::new(),
+            scope: None, retired: None }
+    }
+
+    /// Local synthetic startup; acknowledgement does not represent a listener.
+    pub fn start(&mut self) -> Result<Generation, Error> {
+        self.refresh_at(Instant::now());
+        match self.controller.begin_enable()? {
+            Enable::Started(g) => { self.controller.startup_complete(g)?; Ok(g) }
+            Enable::AlreadyActive(g) => Ok(g),
+        }
+    }
+
+    pub fn phase(&mut self) -> Phase {
+        let now = Instant::now();
+        self.refresh_at(now);
+        self.controller.phase_at(now)
+    }
+
+    /// Create a synthetic fixture session, not a real diagnostic authorization.
+    pub fn attach(&mut self, g: Generation, mask: Mask, ttl: Duration) -> Result<SessionId, Error> {
+        self.attach_at(g, mask, ttl, Instant::now())
+    }
+
+    fn attach_at(&mut self, g: Generation, mask: Mask, ttl: Duration, now: Instant) -> Result<SessionId, Error> {
+        self.refresh_at(now);
+        if self.retired.is_some() { return Err(Error::ReceiptPending); }
+        if mask == Mask::NONE { return Err(Error::EmptyMask); }
+        let id = self.controller.record_at(g, ttl, now)?;
+        self.scope = Some((id, mask));
+        Ok(id)
+    }
+
+    fn refresh_at(&mut self, now: Instant) {
+        self.controller.phase_at(now);
+        if let Some((id, _)) = self.scope {
+            if !self.controller.current_at(id, now) { self.retire(); }
+        }
+    }
+
+    fn retire(&mut self) {
+        if let Some((session, _)) = self.scope.take() {
+            // Admission refuses a new session until the previous receipt is taken.
+            self.retired = Some(Retirement { session, accounting: self.buffer.clear() });
+        }
+    }
+
+    pub fn record(&mut self, id: SessionId, e: Event) -> Record {
+        self.record_at(id, e, Instant::now())
+    }
+
+    fn record_at(&mut self, id: SessionId, e: Event, now: Instant) -> Record {
+        self.refresh_at(now);
+        let Some((current, mask)) = self.scope else { return Record::Disabled; };
+        if id != current { return Record::Stale; }
+        if !mask.includes(e.kind) { return Record::Filtered; }
+        self.buffer.push(e)
+    }
+
+    /// The borrow prevents an observation slice surviving retirement in safe Rust.
+    pub fn observations(&mut self, id: SessionId) -> Option<&[Option<Event>]> {
+        self.observations_at(id, Instant::now())
+    }
+
+    fn observations_at(&mut self, id: SessionId, now: Instant) -> Option<&[Option<Event>]> {
+        self.refresh_at(now);
+        if self.scope.map(|(s, _)| s) != Some(id) { return None; }
+        Some(&self.buffer.events[..self.buffer.accounting.retained])
+    }
+
+    pub fn detach(&mut self, id: SessionId) -> bool {
+        let now = Instant::now();
+        self.refresh_at(now);
+        let detached = self.controller.detach_at(id, now);
+        self.refresh_at(now);
+        detached
+    }
+
+    pub fn stop(&mut self) -> Result<(), Error> {
+        self.refresh_at(Instant::now());
+        match self.controller.begin_disable() {
+            Disable::Started(g) => {
+                self.retire();
+                // Safe only because this fixture has no external resources/writers.
+                self.controller.cleanup_complete(g)?;
+                Ok(())
+            }
+            Disable::AlreadyDisabled => Ok(()),
+            Disable::AlreadyStopping => Err(Error::Lifecycle(activation::Error::WrongPhase)),
+        }
+    }
+
+    /// Must take the previous accounting before admitting a new session. This
+    /// preserves one bounded receipt instead of silently overwriting loss counts.
+    pub fn take_retirement(&mut self) -> Option<Retirement> {
+        self.refresh_at(Instant::now());
+        self.retired.take()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const TTL: Duration = Duration::from_secs(30);
+    fn e(actor: u64, kind: Kind) -> Event { Event { kind, actor, incarnation: 1 } }
 
-    fn event(actor: u64, kind: Kind) -> Event {
-        Event { kind, actor, incarnation: 1 }
+    #[test]
+    fn same_fixture_start_stop_restart_and_stale_record() {
+        let mut f = LocalFixture::<2>::new(Capability::Dynamic);
+        assert_eq!(f.phase(), Phase::Disabled);
+        let g = f.start().unwrap();
+        assert_eq!(f.start(), Ok(g));
+        let a = f.attach(g, Mask::ALL, TTL).unwrap();
+        let event = e(7, Kind::ActorStarted);
+        assert_eq!(f.record(a, event), Record::Stored);
+        assert_eq!(f.observations(a), Some(&[Some(event)][..]));
+        f.stop().unwrap();
+        assert_eq!(f.phase(), Phase::Disabled);
+        assert!(f.observations(a).is_none());
+        assert_eq!(f.record(a, event), Record::Disabled);
+        let next = f.start().unwrap();
+        assert_ne!(g, next);
+        assert_eq!(f.attach(next, Mask::ALL, TTL), Err(Error::ReceiptPending));
+        assert_eq!(f.take_retirement().unwrap().accounting.retained, 1);
+        let b = f.attach(next, Mask::ALL, TTL).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(f.record(a, event), Record::Stale);
+        assert!(!f.detach(a));
+        assert_eq!(f.observations(b).unwrap().len(), 0);
     }
 
     #[test]
-    fn dormant_active_dormant_reactivation() {
-        let mut d = LocalDiagnostics::<2>::new(true);
-        let e = event(7, Kind::ActorStarted);
-        assert_eq!(d.record(0, e), Record::Disabled);
-        assert!(d.observations(0).is_none());
-        let first = d.enable(Mask::ALL).unwrap();
-        assert_eq!(d.enable(Mask::ALL), Ok(first));
-        assert_eq!(d.record(first, e), Record::Stored);
-        assert_eq!(d.observations(first), Some(&[Some(e)][..]));
-        let receipt = d.disable();
-        assert_eq!(receipt.pending, 1);
-        assert_eq!(d.status().phase, Phase::Dormant);
-        assert_eq!(d.status().pending, 0);
-        assert!(d.observations(first).is_none());
-        assert_eq!(d.disable().phase, Phase::Dormant);
-        let second = d.enable(Mask::ALL).unwrap();
-        assert_ne!(first, second);
-        assert_eq!(d.record(first, e), Record::Stale);
-        assert!(d.observations(first).is_none());
-        assert_eq!(d.observations(second).unwrap().len(), 0);
+    fn filter_overflow_and_exact_accounting() {
+        let mut f = LocalFixture::<1>::new(Capability::Dynamic);
+        let g = f.start().unwrap();
+        let a = f.attach(g, Mask::from_bits(1).unwrap(), TTL).unwrap();
+        let event = e(1, Kind::ActorStarted);
+        assert_eq!(f.record(a, e(2, Kind::ActorStopped)), Record::Filtered);
+        assert_eq!(f.record(a, event), Record::Stored);
+        assert_eq!(f.record(a, e(3, Kind::ActorStarted)), Record::Full);
+        assert_eq!(f.observations(a), Some(&[Some(event)][..]));
+        assert!(f.detach(a));
+        assert!(f.observations(a).is_none());
+        assert_eq!(f.take_retirement(), Some(Retirement { session: a,
+            accounting: Accounting { retained: 1, dropped: 1, loss_saturated: false } }));
+        assert_eq!(f.take_retirement(), None);
     }
 
     #[test]
-    fn bounded_buffer_filter_and_accounting() {
-        let mut d = LocalDiagnostics::<1>::new(true);
-        let mask = Mask::from_bits(1).unwrap();
-        let g = d.enable(mask).unwrap();
-        let e = event(1, Kind::ActorStarted);
-        assert_eq!(d.enable(Mask::ALL), Err(Error::AlreadyActive));
-        assert_eq!(d.record(g, event(2, Kind::ActorStopped)), Record::Filtered);
-        assert_eq!(d.record(g, e), Record::Stored);
-        assert_eq!(d.record(g, event(3, Kind::ActorStarted)), Record::Full);
-        assert_eq!(d.record(g + 1, e), Record::Stale);
-        assert_eq!(d.observations(g), Some(&[Some(e)][..]));
-        assert_eq!(d.disable().dropped, 1);
-        assert_eq!(d.status().dropped, 0);
+    fn exact_deadline_retires_observations_and_preserves_receipt() {
+        let mut f = LocalFixture::<1>::new(Capability::Dynamic);
+        let g = f.start().unwrap();
+        let now = Instant::now();
+        let a = f.attach_at(g, Mask::ALL, TTL, now).unwrap();
+        let event = e(1, Kind::ActorStarted);
+        assert_eq!(f.record_at(a, event, now), Record::Stored);
+        assert_eq!(f.record_at(a, event, now + TTL - Duration::from_nanos(1)), Record::Full);
+        assert!(f.observations_at(a, now + TTL).is_none());
+        assert_eq!(f.record_at(a, event, now + TTL), Record::Disabled);
+        assert_eq!(f.attach_at(g, Mask::ALL, TTL, now + TTL), Err(Error::ReceiptPending));
+        assert_eq!(f.take_retirement().unwrap().accounting.dropped, 1);
+        let b = f.attach_at(g, Mask::ALL, TTL, now + TTL).unwrap();
+        assert_eq!(f.record_at(a, event, now + TTL), Record::Stale);
+        assert_eq!(f.observations_at(b, now + TTL).unwrap().len(), 0);
     }
 
     #[test]
-    fn zero_capacity_and_counter_saturation() {
-        let mut d = LocalDiagnostics::<0>::new(true);
-        let g = d.enable(Mask::ALL).unwrap();
-        let e = event(1, Kind::SchedulerDelay);
-        assert_eq!(d.record(g, e), Record::Full);
-        assert_eq!(d.status().dropped, 1);
-        d.dropped = u64::MAX - 1;
-        assert_eq!(d.record(g, e), Record::Full);
-        assert_eq!(d.status().dropped, u64::MAX);
-        assert!(!d.status().loss_saturated);
-        assert_eq!(d.record(g, e), Record::Full);
-        assert!(d.disable().loss_saturated);
+    fn zero_capacity_and_saturation() {
+        let mut f = LocalFixture::<0>::new(Capability::Dynamic);
+        let g = f.start().unwrap();
+        let a = f.attach(g, Mask::ALL, TTL).unwrap();
+        let event = e(1, Kind::SchedulerDelay);
+        assert_eq!(f.record(a, event), Record::Full);
+        assert_eq!(f.buffer.accounting.dropped, 1);
+        f.buffer.accounting.dropped = u64::MAX - 1;
+        assert_eq!(f.record(a, event), Record::Full);
+        assert!(!f.buffer.accounting.loss_saturated);
+        assert_eq!(f.record(a, event), Record::Full);
+        f.stop().unwrap();
+        assert!(f.take_retirement().unwrap().accounting.loss_saturated);
     }
 
     #[test]
-    fn unsupported_invalid_mask_and_exhaustion() {
-        let mut unsupported = LocalDiagnostics::<1>::new(false);
-        assert_eq!(unsupported.enable(Mask::ALL), Err(Error::Unsupported));
+    fn invalid_mask_duration_and_stripped() {
+        let mut f = LocalFixture::<1>::new(Capability::Stripped);
+        assert_eq!(f.start(), Err(Error::Lifecycle(activation::Error::Unsupported)));
         assert!(Mask::from_bits(16).is_none());
-        let mut d = LocalDiagnostics::<1>::new(true);
-        assert_eq!(d.enable(Mask::NONE), Err(Error::EmptyMask));
-        d.generation = u64::MAX - 1;
-        assert_eq!(d.enable(Mask::ALL), Ok(u64::MAX));
-        d.disable();
-        assert_eq!(d.enable(Mask::ALL), Err(Error::GenerationExhausted));
-        assert_eq!(d.status().phase, Phase::Dormant);
-        assert_eq!(d.status().generation, u64::MAX);
+        let mut f = LocalFixture::<1>::new(Capability::Dynamic);
+        let g = f.start().unwrap();
+        assert_eq!(f.attach(g, Mask::NONE, TTL), Err(Error::EmptyMask));
+        assert_eq!(f.attach(g, Mask::ALL, Duration::ZERO),
+            Err(Error::Lifecycle(activation::Error::InvalidDuration)));
+        assert_eq!(f.phase(), Phase::Listening);
     }
 
     #[test]
-    fn repeated_local_activation_does_not_retain_observations() {
-        let mut d = LocalDiagnostics::<4>::new(true);
-        for expected in 1..=10_000 {
-            let g = d.enable(Mask::ALL).unwrap();
-            assert_eq!(g, expected);
-            assert_eq!(d.observations(g).unwrap().len(), 0);
+    fn ten_thousand_cycles_on_same_fixture() {
+        let mut f = LocalFixture::<4>::new(Capability::Dynamic);
+        let mut last = None;
+        for _ in 0..10_000 {
+            let g = f.start().unwrap();
+            let a = f.attach(g, Mask::ALL, TTL).unwrap();
+            assert_ne!(last, Some(a));
+            last = Some(a);
+            assert_eq!(f.observations(a).unwrap().len(), 0);
             for actor in 0..4 {
-                assert_eq!(d.record(g, event(actor, Kind::MailboxPressure)), Record::Stored);
+                assert_eq!(f.record(a, e(actor, Kind::MailboxPressure)), Record::Stored);
             }
-            assert_eq!(d.record(g, event(4, Kind::MailboxPressure)), Record::Full);
-            let prior = d.disable();
-            assert_eq!((prior.pending, prior.dropped), (4, 1));
-            assert!(d.observations(g).is_none());
+            assert_eq!(f.record(a, e(4, Kind::MailboxPressure)), Record::Full);
+            f.stop().unwrap();
+            let receipt = f.take_retirement().unwrap();
+            assert_eq!((receipt.accounting.retained, receipt.accounting.dropped), (4, 1));
         }
     }
 }

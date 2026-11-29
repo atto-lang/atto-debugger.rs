@@ -1,4 +1,4 @@
-//! Host-only offline diagnostic analysis and local fixture primitives. No runtime attachment or control.
+//! Host-only, offline diagnostic analysis and synthetic local fixtures. No runtime attachment or control.
 #![forbid(unsafe_code)]
 
 mod summary;
@@ -17,5 +17,7 @@ pub fn check_space_turns(reader: impl std::io::BufRead) -> Result<usize, String>
     thread_trace::check(reader)
 }
 
-/// Local, single-owner diagnostic recording for host fixtures.
+/// Serialized host lifecycle bookkeeping (not authorization or transport).
+pub mod activation;
+/// Synthetic, local, fixed-capacity diagnostic fixture.
 pub mod local_activation;

@@ -38,3 +38,15 @@ AttoIndex PR #34 (`dependency_store::site_membership`) now proposes the local re
 ## Byte-matched pinned lookup request (draft v1)
 
 The additive probe map v1 header has six TSV fields: `atto-debug-probe-map-v1`, build, artifact, static manifest, fact inventory and configuration SHA-256. Existing ordinal/unit/site rows follow. The first three digests must match the observed identity and the supplied artifact and canonical manifest bytes where applicable; the last two must be lowercase SHA-256 spellings. The whole map must match its declared SHA-256 before parsing. `index_lookup` returns an explicit no-ordinal, unmapped, missing-snapshot-pins or typed request outcome. A request supplies the five arguments required by AttoIndex #34 `site_membership`; it is not a membership result. A self-consistent replacement declaration remains untrusted. No index database is opened, and no cross-repository dependency, transport, guest instrumentation or provenance claim is introduced. The v0 format remains compatible. The v1 encoding is provisional until compiler and index producers agree.
+
+## Local two-crate integration fixture
+
+AttoIndex #34 now adds `capture_site_snapshot`, exporting the canonical manifest bytes and all three pins in a single read snapshot without changing the manifest hash profile. The debugger fixture `formal/index_join_fixture.rs` calls that API, builds a synthetic byte-matched v1 map, and calls the actual index membership API for present, absent and stale snapshot cases. It does not run a guest executable.
+
+Run from already provisioned local checkouts with a populated Cargo cache:
+
+```sh
+python3 formal/run_index_join.py --index /local/atto-index.rs --index-sha INDEX_FULL_SHA --debugger /local/atto-debugger.rs --debugger-sha DEBUGGER_FULL_SHA
+```
+
+The runner checks clean local Git heads, uses local Cargo path dependencies in a temporary project, and requests debug/release offline Cargo tests. It does not obtain checkouts or transfer source. Offline Cargo is not a sandbox for dependency build scripts; use trusted checkouts and a controlled environment. A missing toolchain or dependency cache is NOT_EXECUTED, not success. The fixture has been authored but not compiled. Separate local Python SQLite 3.46.1 synthetic-table tests exercised the membership SQL predicate and abstract pin gate over 4,096 cases (32 present, 32 absent, 4,032 mismatched), not the production Rust adapter or the complete index schema. No compiler producer or backend is qualified.

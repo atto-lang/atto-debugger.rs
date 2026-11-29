@@ -46,3 +46,5 @@ jobs:
       - run: node formal/retention_admission_model.mjs
       - run: python3 formal/store_quota_preflight.py
       - run: python3 -O formal/store_quota_preflight.py
+      - run: python3 formal/retention_receipt_check.py
+      - run: python3 -O formal/retention_receipt_check.py

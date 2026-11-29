@@ -86,3 +86,26 @@ fn event_quota_preflight_rejects_without_advancing_any_stream() {
     s.ingest_with_limits(row("b",1,"a",0).as_bytes(), limits).unwrap();
     assert_eq!(s.timeline("i","b","a",0,None,10).unwrap()[0].sequence,1);
 }
+
+#[test]
+fn retention_receipt_reports_actual_sparse_bounds_and_watermark() {
+    use atto_debugger::RetentionReceipt;
+    let mut s = Store::memory().unwrap();
+    let input = row("b",0,"a",0) + &row("b",2,"a",0) +
+        &row("b",u64::MAX,"a",0) + &row("other",0,"a",0);
+    s.ingest(input.as_bytes()).unwrap();
+    assert_eq!(s.prune_prefix_with_receipt("i","b",u64::MAX,2).unwrap(),
+        RetentionReceipt { removed: 2, first_removed: Some(0), last_removed: Some(2),
+            stream_high_watermark: Some(u64::MAX) });
+    assert_eq!(s.prune_prefix_with_receipt("i","b",2,2).unwrap(),
+        RetentionReceipt { removed: 0, first_removed: None, last_removed: None,
+            stream_high_watermark: Some(u64::MAX) });
+    assert_eq!(s.prune_prefix_with_receipt("i","missing",u64::MAX,2).unwrap(),
+        RetentionReceipt { removed: 0, first_removed: None, last_removed: None,
+            stream_high_watermark: None });
+    assert_eq!(s.prune_prefix_with_receipt("i","b",u64::MAX,1).unwrap(),
+        RetentionReceipt { removed: 1, first_removed: Some(u64::MAX),
+            last_removed: Some(u64::MAX), stream_high_watermark: Some(u64::MAX) });
+    assert!(s.ingest(row("b",u64::MAX,"a",0).as_bytes()).is_err());
+    assert_eq!(s.timeline("i","other","a",0,None,10).unwrap().len(),1);
+}

@@ -42,6 +42,26 @@ fn unpack(bytes: Vec<u8>) -> Result<u64, String> {
 }
 fn db(e: rusqlite::Error) -> String { e.to_string() }
 
+// Deliberately strict local schema admission. Compare SQLite's stored DDL
+// descriptors, not physical root page numbers or user_version alone.
+const SCHEMA_MANIFEST: &str = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name LIMIT 33";
+type SchemaRow = (String, String, String, Option<String>);
+fn schema_manifest(conn: &Connection) -> Result<Vec<SchemaRow>, String> {
+    let mut stmt = conn.prepare(SCHEMA_MANIFEST).map_err(db)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(db)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db)
+}
+fn verify_schema(conn: &Connection) -> Result<(), String> {
+    let reference = Connection::open_in_memory().map_err(db)?;
+    reference.execute_batch(SCHEMA).map_err(db)?;
+    let expected = schema_manifest(&reference)?;
+    if expected.len() >= 33 || schema_manifest(conn)? != expected {
+        return Err("store schema descriptor mismatch".into());
+    }
+    Ok(())
+}
+
+
 impl Store {
     /// The path must identify a trusted, application-owned local database.
     /// Unknown schema versions are rejected; no automatic migration.
@@ -50,10 +70,13 @@ impl Store {
     }
     /// Open an existing application-owned store without creating or modifying it.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, String> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(db)?;
+        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(db)?;
         conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(db)?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(db)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
         if version != 1 { return Err("unsupported store version".into()); }
+        verify_schema(&tx)?;
+        tx.commit().map_err(db)?;
         Ok(Self { conn })
     }
     pub fn memory() -> Result<Self, String> {
@@ -75,6 +98,7 @@ impl Store {
             1 => {},
             _ => return Err("unsupported store version".into()),
         }
+        verify_schema(&tx)?;
         tx.commit().map_err(db)?;
         Ok(Self { conn })
     }
@@ -198,5 +222,29 @@ impl Store {
             out.push(TimelineEvent { sequence, kind, site: raw_site.map(unpack).transpose()? });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+    #[test]
+    fn canonical_schema_and_mutated_descriptors() {
+        let canonical = Connection::open_in_memory().unwrap();
+        canonical.execute_batch(SCHEMA).unwrap();
+        assert!(Store::initialize(canonical).is_ok());
+        for ddl in [
+            "DROP INDEX events_actor",
+            "CREATE INDEX extra ON events(actor)",
+            "CREATE VIEW extra AS SELECT actor FROM events",
+            "CREATE TABLE extra(x INTEGER)",
+            "CREATE TRIGGER extra AFTER INSERT ON events BEGIN SELECT 1; END",
+            "DROP INDEX events_actor; CREATE INDEX events_actor ON events(actor,sequence)",
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(ddl).unwrap();
+            assert!(Store::initialize(conn).is_err(), "accepted: {ddl}");
+        }
     }
 }

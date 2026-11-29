@@ -1,8 +1,8 @@
 //! Offline CLI adapter. All parsing lives in the shared library.
-use atto_debugger::{summarize, compare_guest, check_space_turns, launch_intent};
+use atto_debugger::{summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
 use std::io;
 
-const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nNo live attachment or listener is implemented.\n";
+const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nNo live attachment or listener is implemented.\n";
 
 fn main() {
     let args = match std::env::args_os()
@@ -45,8 +45,16 @@ fn main() {
         }
         return;
     }
+    if args == ["summarize-v1"] {
+        match summarize_v1(io::stdin().lock()) {
+            Ok(s) => println!("events={} streams={} actor_incarnations={} sequence_gap_intervals={} declared_builds={} declared_site_observations={} provenance=unverified completeness=unknown site_resolution=unverified",
+                s.events, s.streams, s.actor_incarnations, s.gap_intervals, s.builds, s.site_observations),
+            Err(e) => { eprintln!("invalid v1 capture: {e}"); std::process::exit(1); }
+        }
+        return;
+    }
     if args != ["summarize"] {
-        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger compare-guest < receipts.tsv | atto-debugger check-space-turns < turns.tsv | atto-debugger plan-launch --capability=dynamic [--debugger]");
+        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger summarize-v1 < capture.tsv | atto-debugger compare-guest < receipts.tsv | atto-debugger check-space-turns < turns.tsv | atto-debugger plan-launch --capability=dynamic [--debugger]");
         std::process::exit(2);
     }
     match summarize(io::stdin().lock()) {

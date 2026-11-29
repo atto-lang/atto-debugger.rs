@@ -1,5 +1,6 @@
 //! Offline diagnostic event summary. No network, guest control, or payload capture.
 mod guest_receipt;
+mod thread_trace;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
@@ -79,6 +80,13 @@ fn summarize(reader: impl BufRead) -> Result<Summary, String> {
 
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["check-space-turns"] {
+        match thread_trace::check(io::stdin().lock()) {
+            Ok(n) => println!("declared_completed_turns={n} exclusive_in_observed_trace=true provenance=unverified completeness=unknown guest_parity_certified=false"),
+            Err(e) => { eprintln!("invalid trace: {e}"); std::process::exit(1); }
+        }
+        return;
+    }
     if args == ["compare-guest"] {
         match guest_receipt::compare(io::stdin().lock()) {
             Ok(()) => println!("declared_outcomes_match=true provenance=unverified guest_parity_certified=false"),
@@ -87,7 +95,7 @@ fn main() {
         return;
     }
     if args != ["summarize"] {
-        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger compare-guest < receipts.tsv");
+        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger compare-guest < receipts.tsv | atto-debugger check-space-turns < turns.tsv");
         std::process::exit(2);
     }
     match summarize(io::stdin().lock()) {

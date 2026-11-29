@@ -29,3 +29,26 @@ Run the same compiler-native corpus under one and multiple workers for each supp
 The second finite test, `tests/suspension_control_model.rs`, models an actor moving through ready, suspended, resumed, and done, with independent background work and a supervisor cancellation notice. A full diagnostic buffer is modeled independently from the control path. For the finite input, every reachable state has a path to terminal completion. A pending notice must take priority over background work, an externally supplied completion is available while suspended, and cleanup occurs exactly once. Four mutants violate these requirements: blocked control under diagnostic pressure, ignored control, lost wake, double cleanup.
 
 An independently executed JavaScript transcription on 2026-11-29 found 42 reachable states and 70 transitions, all states able to finish, and rejected all four mutants. This is not executed Rust test evidence. Cancellation is abstract and atomic at modeled boundaries; the model assumes completion availability, does not model arbitrary native blocking, mutexes, races, real I/O, or supervisor panic semantics, and proves existential reachability rather than universal liveness.
+
+## Incarnation and ownership models
+
+`tests/incarnation_model.rs`: 12 states, 18 edges, two rejected mutations. Stale completion cannot make a new generation runnable or change cleanup counts. The prior private carrier CI run 46301269027 executed debug and release Rust tests successfully at 337b3c7 (nine known file blobs matched).
+
+`tests/ownership_transition_model.rs`: independent reference transcription checked 14 states and 27 edges and rejected four mutations: nonquiescent switch, duplicated resource during suspension, lost resource on wake, and duplicate cleanup. This is an abstract single-resource model; its wake/suspend cycles do not establish termination, fairness, actual memory ordering, borrow-checker soundness, or runtime implementation correctness. Rust execution at the new head is pending.
+
+## Cross-backend integration candidates (2026-11-29)
+
+Track existing work rather than create competing schedulers. These are open PR candidates, not verified parity evidence.
+
+| Backend | Candidate | Required follow-up |
+| --- | --- | --- |
+| Java | atto-source.java#1804, #601 | CONTROL and descriptor completion on one guest worker |
+| LLVM | atto-source.llvm#1192, #488 | cooperative I/O and incarnation ownership |
+| .NET | atto-source.net#247, #139 | terminal notices and target-specific worker model |
+| Forge | atto-source.forge#419 | scheduler coverage publication and differential execution |
+| Rust | atto-source.rs#161, #50 | resumable guest Wasm and cooperative await |
+| Wasm | atto-source.wasm#50 | frame ABI and worker quiescence |
+| JavaScript | atto-source.js#359 | worker receipt/ownership and cooperative execution |
+| CLI | atto-cli#4 | actual single-worker flag semantics |
+
+For every target distinguish startup single-worker support, domain serialization, live transition support, deterministic replay, host helper threads, and process-wide single-OS-thread evidence. A supported target must independently execute a bounded fixture with two actors, suspension, completion, cancellation, restart, and exact cleanup assertions. Unsupported modes remain explicit; a passing host reference model cannot populate a compiler capability cell.

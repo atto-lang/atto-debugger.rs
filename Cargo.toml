@@ -6,3 +6,7 @@ rust-version = "1.82"
 publish = false
 
 [dependencies]
+
+[workspace]
+members = [".", "crates/proto", "crates/agent", "crates/cli"]
+resolver = "2"

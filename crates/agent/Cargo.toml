@@ -1,0 +1,12 @@
+[package]
+name = "atto-debug-agent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+publish = false
+description = "Embeddable Atto runtime debug agent: armed probe sites, runtime patches, JIT tier switch, TCP/Unix/stdio attach"
+
+[dependencies]
+atto-debug-proto = { path = "../proto" }
+atto-debugger = { path = "../.." }
+serde_json = "1"

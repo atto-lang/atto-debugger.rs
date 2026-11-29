@@ -15,7 +15,10 @@ Align with the companion AttoIndex and AttoCoverage Rust tools, without copying 
 | docs/ | Contracts, roadmap, evidence limitations |
 | proofs/ | Evidence classification and future independently checked proof artifacts |
 | tools/ | Reserved for reproducible fixture/evidence utilities |
-| web/ | Reserved for a separate local read-only workbench; no server implemented |
+| web/ | Reserved; the live web console is embedded in crates/cli/src/web.rs |
+| crates/proto | ADP wire format, site schema, verified probe programs, cohorts |
+| crates/agent | Embeddable runtime agent and transports |
+| crates/cli | `atto-debug`: attach, launch, fleet, web, mcp, demo-target |
 
 Future static joins require exact compiler build/map identity. Coverage counters are not histories. Every output must preserve unknown provenance/completeness; do not promote fixture agreement to runtime parity. The offline core remains dependency-free; host allocations here do not imply guest allocations. Any future compiler instrumentation must independently qualify sealed AOT and zero guest tracing-GC.
 

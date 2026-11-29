@@ -1,0 +1,17 @@
+[package]
+name = "atto-debug"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+publish = false
+description = "atto debug: attach to live Atto runtimes (one or a fleet), insert verified tracepoints and runtime log statements, canary rollouts; CLI + local web console + MCP server"
+
+[[bin]]
+name = "atto-debug"
+path = "src/main.rs"
+
+[dependencies]
+atto-debug-proto = { path = "../proto" }
+atto-debug-agent = { path = "../agent" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

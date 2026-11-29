@@ -10,8 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test
-      - run: cargo test --release
+      - run: cargo test --workspace
+      - run: cargo test --workspace --release
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo run --release -p atto-debug-agent --example probe_overhead
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

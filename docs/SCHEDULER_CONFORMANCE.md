@@ -23,3 +23,9 @@ Assumptions: finite input, atomic abstract steps, work units eventually finish i
 
 ## Backend acceptance
 Run the same compiler-native corpus under one and multiple workers for each supported atto-source.* backend. Include mailbox close/send, await/select, timers, cancellation during suspension, supervisor panic/restart, allocator exhaustion, and async I/O. Verify expected semantic outcomes, exact cleanup counts, no leaked ownership, explicit deadlock watchdogs, and no hidden fallback. Record exact source/build/fixture identity and actual executed steps. Embedded targets may only support one worker; do not invent unsupported parallel capability.
+
+## Single-worker cancellation model
+
+The second finite test, `tests/suspension_control_model.rs`, models an actor moving through ready, suspended, resumed, and done, with independent background work and a supervisor cancellation notice. A full diagnostic buffer is modeled independently from the control path. For the finite input, every reachable state has a path to terminal completion. A pending notice must take priority over background work, an externally supplied completion is available while suspended, and cleanup occurs exactly once. Four mutants violate these requirements: blocked control under diagnostic pressure, ignored control, lost wake, double cleanup.
+
+An independently executed JavaScript transcription on 2026-11-29 found 42 reachable states and 70 transitions, all states able to finish, and rejected all four mutants. This is not executed Rust test evidence. Cancellation is abstract and atomic at modeled boundaries; the model assumes completion availability, does not model arbitrary native blocking, mutexes, races, real I/O, or supervisor panic semantics, and proves existential reachability rather than universal liveness.

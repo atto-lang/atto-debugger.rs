@@ -19,3 +19,6 @@ pub fn check_space_turns(reader: impl std::io::BufRead) -> Result<usize, String>
 
 /// Serialized host lifecycle bookkeeping; no listener or authorization provider.
 pub mod activation;
+
+/// Fixed-capacity synthetic host event capture; no production attachment.
+pub mod capture;

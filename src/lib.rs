@@ -17,6 +17,9 @@ pub fn check_space_turns(reader: impl std::io::BufRead) -> Result<usize, String>
     thread_trace::check(reader)
 }
 
+mod launch_plan;
+pub use launch_plan::{launch_intent, LaunchIntent};
+
 /// Serialized host lifecycle bookkeeping (not authorization or transport).
 pub mod activation;
 /// Synthetic, local, fixed-capacity diagnostic fixture.

@@ -1,9 +1,16 @@
 //! Offline CLI adapter. All parsing lives in the shared library.
-use atto_debugger::{summarize, compare_guest, check_space_turns};
+use atto_debugger::{summarize, compare_guest, check_space_turns, launch_intent};
 use std::io;
 
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().map(String::as_str) == Some("plan-launch") {
+        match launch_intent(&args[1..]) {
+            Ok(intent) => println!("intent={intent:?} capability=declared_only listener_started=false authorization=unverified"),
+            Err(e) => { eprintln!("invalid launch options: {e}"); std::process::exit(1); }
+        }
+        return;
+    }
     if args == ["check-space-turns"] {
         match check_space_turns(io::stdin().lock()) {
             Ok(n) => println!("declared_completed_turns={n} exclusive_in_observed_trace=true provenance=unverified completeness=unknown guest_parity_certified=false"),
@@ -19,7 +26,7 @@ fn main() {
         return;
     }
     if args != ["summarize"] {
-        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger compare-guest < receipts.tsv | atto-debugger check-space-turns < turns.tsv");
+        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger compare-guest < receipts.tsv | atto-debugger check-space-turns < turns.tsv | atto-debugger plan-launch --capability=dynamic [--debugger]");
         std::process::exit(2);
     }
     match summarize(io::stdin().lock()) {

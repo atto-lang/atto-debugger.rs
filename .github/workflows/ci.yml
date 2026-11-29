@@ -12,4 +12,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test
       - run: cargo test --release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node formal/summary_model.mjs
+      - run: node formal/activation_resources_model.mjs
+      - run: node formal/local_fixture_model.mjs
       - run: cargo run --release --example local_fixture_measure

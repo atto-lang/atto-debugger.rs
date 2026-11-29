@@ -169,8 +169,8 @@ mod tests {
         let base = identity(MAP);
         let facts = "f".repeat(64);
         let config = "e".repeat(64);
-        let map = format!("{PINNED_HEADER}\\t{}\\t{}\\t{}\\t{facts}\\t{config}\\n0\\ta.atto\\tf/0/site/0\\n",
-            base.build, base.artifact, base.static_manifest).replace("\\t", "\t").replace("\\n", "\n");
+        let map = format!("{PINNED_HEADER}\t{}\t{}\t{}\t{facts}\t{config}\n0\ta.atto\tf/0/site/0\n",
+            base.build, base.artifact, base.static_manifest);
         let id = identity(map.as_bytes());
         let pinned = ByteMatchedSiteMap::from_bytes(id.clone(), ARTIFACT, MANIFEST, map.as_bytes()).unwrap();
         let IndexLookupState::Request(request) = pinned.index_lookup(&id, Some(0)).unwrap() else { panic!("expected request"); };

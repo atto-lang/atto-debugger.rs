@@ -43,3 +43,33 @@ fn strict_grammar_and_order() {
     assert!(summarize_v1(ROW.trim_end_matches('\n').as_bytes()).is_ok());
     assert!(summarize_v1(ROW.replace('\n',"\r\n").as_bytes()).is_ok());
 }
+
+#[test]
+fn exact_ordinal_boundaries_and_map_local_sites() {
+    let max = "18446744073709551615";
+    let first = row(&[(7, "0"), (9, max), (11, max)]);
+    let second = row(&[(7, max), (9, max), (11, "0")]);
+    let s = summarize_v1((first.clone() + &second).as_bytes()).unwrap();
+    assert_eq!((s.events, s.actor_incarnations, s.gap_intervals, s.site_observations),
+        (2, 1, 1, 2));
+    assert!(summarize_v1((first.clone() + &second + &second).as_bytes()).is_err());
+    // Equal ordinals across different maps are two observations, not a resolved site.
+    let digest = "f".repeat(64);
+    let other = row(&[(2, "other"), (3, &digest), (6, &digest), (11, max)]);
+    let s = summarize_v1((first + &other).as_bytes()).unwrap();
+    assert_eq!((s.builds, s.streams, s.site_observations), (2, 2, 2));
+}
+
+#[test]
+fn rejects_blank_and_malformed_record_boundaries() {
+    for input in [
+        format!("\n{ROW}"),
+        format!("{ROW}\n"),
+        ROW.replace('\n', "\r\r\n"),
+        ROW.replace('\n', "\0\n"),
+    ] {
+        assert!(summarize_v1(input.as_bytes()).is_err());
+    }
+    let valid = ROW.trim_end_matches('\n');
+    assert!(summarize_v1(valid.as_bytes()).is_ok());
+}

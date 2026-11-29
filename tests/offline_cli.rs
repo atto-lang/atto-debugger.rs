@@ -82,3 +82,18 @@ fn bare_help_and_version_do_not_request_activation() {
         concat!("atto-debugger ", env!("CARGO_PKG_VERSION"), "\n")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn invalid_utf8_argument_fails_without_panic_or_partial_output() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let out = Command::new(env!("CARGO_BIN_EXE_atto-debugger"))
+        .arg("plan-launch")
+        .arg(OsString::from_vec(vec![0xff]))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, b"invalid command arguments: expected UTF-8\n");
+}

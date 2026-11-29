@@ -23,3 +23,5 @@ Future static joins require exact compiler build/map identity. Coverage counters
 Run cargo test and cargo test --release, plus node formal/summary_model.mjs. The finite model enumerates nonempty sequences of up to four events drawn from two boots, three ordinal values and two actor incarnations. It compares stream/actor/gap aggregation against a grouped oracle. It is deliberately not a Rust differential test. Cargo integration tests compare the real CLI and library using the same checked-in fixture.
 
 The Rust differential integration test exhausts the same finite domain against the actual library; see [evidence classification](../proofs/README.md). No claim of passing Rust execution is made until CI or an exact-tree local run succeeds.
+
+The additive [event v1 admission profile](EVENT_V1.md) lives in `src/event_v1.rs` and `schema/event-v1.json`. No actual companion-site join is implemented.

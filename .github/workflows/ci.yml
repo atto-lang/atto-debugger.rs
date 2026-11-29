@@ -28,3 +28,5 @@ jobs:
       - run: python3 -O formal/event_vocabulary_reference.py
       - run: python3 tests/actor_trace_lifecycle_model.py
       - run: python3 -O tests/actor_trace_lifecycle_model.py
+      - run: python3 tests/actor_trace_concurrent_model.py
+      - run: python3 -O tests/actor_trace_concurrent_model.py

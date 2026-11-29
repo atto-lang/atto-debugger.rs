@@ -1,0 +1,41 @@
+#![cfg(feature = "sqlite-store")]
+use atto_debugger::Store;
+const ROW: &str = include_str!("fixtures/event-v1.tsv");
+fn row(boot: &str, seq: u64, actor: &str, inc: u64) -> String {
+    let mut fields: Vec<String> = ROW.trim_end_matches('\n').split('\t').map(str::to_owned).collect();
+    fields[2]=boot.into(); fields[7]=seq.to_string(); fields[8]=actor.into(); fields[9]=inc.to_string();
+    fields.join("\t")+"\n"
+}
+#[test]
+fn append_and_unsigned_order() {
+    let mut s=Store::memory().unwrap();
+    let input=row("b",0,"a",0)+&row("b",1<<63,"a",0);
+    s.ingest(input.as_bytes()).unwrap();
+    s.ingest(row("b",u64::MAX,"a",0).as_bytes()).unwrap();
+    let events=s.timeline("i","b","a",0,None,1000).unwrap();
+    assert_eq!(events.iter().map(|e|e.sequence).collect::<Vec<_>>(),vec![0,1<<63,u64::MAX]);
+    assert_eq!(s.timeline("i","b","a",0,Some(1<<63),1).unwrap()[0].sequence,u64::MAX);
+    assert!(s.timeline("i","b","a",0,Some(u64::MAX),1).unwrap().is_empty());
+    assert!(s.timeline("i","b","a",0,None,1001).is_err());
+}
+#[test]
+fn cross_capture_failure_rolls_back_earlier_rows() {
+    let mut s=Store::memory().unwrap();
+    s.ingest(ROW.as_bytes()).unwrap();
+    let input=row("other",0,"a",0)+ROW;
+    assert!(s.ingest(input.as_bytes()).is_err());
+    assert!(s.timeline("i","other","a",0,None,10).unwrap().is_empty());
+    assert_eq!(s.timeline("i","b","a",0,None,10).unwrap().len(),1);
+    s.ingest(row("other",0,"a",0).as_bytes()).unwrap();
+}
+#[test]
+fn build_conflict_across_boots_and_actor_isolation() {
+    let mut s=Store::memory().unwrap();
+    s.ingest(ROW.as_bytes()).unwrap();
+    let conflict=row("other",0,"a",0).replace(&"d".repeat(64),&"e".repeat(64));
+    assert!(s.ingest(conflict.as_bytes()).is_err());
+    s.ingest(row("b",1,"a",1).as_bytes()).unwrap();
+    s.ingest(row("b",2,"other",0).as_bytes()).unwrap();
+    assert_eq!(s.timeline("i","b","a",0,None,10).unwrap().len(),1);
+    assert_eq!(s.timeline("i","b","a",1,None,10).unwrap()[0].sequence,1);
+}

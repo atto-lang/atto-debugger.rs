@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite-store")]
-use atto_debugger::Store;
+use atto_debugger::{Store, StoreLimits};
 const ROW: &str = include_str!("fixtures/event-v1.tsv");
 fn row(boot: &str, seq: u64, actor: &str, inc: u64) -> String {
     let mut fields: Vec<String> = ROW.trim_end_matches('\n').split('\t').map(str::to_owned).collect();
@@ -38,4 +38,37 @@ fn build_conflict_across_boots_and_actor_isolation() {
     s.ingest(row("b",2,"other",0).as_bytes()).unwrap();
     assert_eq!(s.timeline("i","b","a",0,None,10).unwrap().len(),1);
     assert_eq!(s.timeline("i","b","a",1,None,10).unwrap()[0].sequence,1);
+}
+
+#[test]
+fn quotas_rollback_entire_capture_and_preserve_watermarks() {
+    let mut s = Store::memory().unwrap();
+    let limits = StoreLimits { builds: 1, streams: 1, events: 2 };
+    s.ingest_with_limits(row("b",0,"a",0).as_bytes(), limits).unwrap();
+    let input = row("b",1,"a",0) + &row("b",2,"a",0);
+    assert!(s.ingest_with_limits(input.as_bytes(), limits).is_err());
+    assert_eq!(s.timeline("i","b","a",0,None,10).unwrap().len(),1);
+    s.ingest_with_limits(row("b",1,"a",0).as_bytes(), limits).unwrap();
+    assert!(s.ingest_with_limits(row("other",0,"a",0).as_bytes(), limits).is_err());
+    assert!(s.timeline("i","other","a",0,None,10).unwrap().is_empty());
+    assert!(s.ingest_with_limits(row("b",2,"a",0).as_bytes(), StoreLimits { events: 0, ..limits }).is_err());
+}
+
+#[test]
+fn explicit_retention_preserves_sequence_fence_and_other_streams() {
+    let mut s = Store::memory().unwrap();
+    let input = row("b",0,"a",0) + &row("b",1<<63,"a",0) + &row("other",0,"a",0);
+    s.ingest(input.as_bytes()).unwrap();
+    assert!(s.prune_prefix("i","b",u64::MAX,0).is_err());
+    assert!(s.prune_prefix("i","b",u64::MAX,10_001).is_err());
+    assert_eq!(s.prune_prefix("i","b",u64::MAX,1).unwrap(),1);
+    assert_eq!(s.timeline("i","b","a",0,None,10).unwrap()[0].sequence,1<<63);
+    assert_eq!(s.prune_prefix("i","b",u64::MAX,1).unwrap(),1);
+    assert!(s.timeline("i","b","a",0,None,10).unwrap().is_empty());
+    assert_eq!(s.timeline("i","other","a",0,None,10).unwrap().len(),1);
+    assert!(s.ingest(row("b",0,"a",0).as_bytes()).is_err());
+    assert!(s.ingest(row("b",1<<63,"a",0).as_bytes()).is_err());
+    s.ingest(row("b",u64::MAX,"a",0).as_bytes()).unwrap();
+    assert_eq!(s.prune_prefix("i","b",u64::MAX,1).unwrap(),1);
+    assert!(s.ingest(row("b",u64::MAX,"a",0).as_bytes()).is_err());
 }

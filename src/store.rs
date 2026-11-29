@@ -6,6 +6,25 @@ use std::{io::BufRead, path::Path};
 
 const SCHEMA: &str = include_str!("schema.sql");
 const MAX_QUERY: usize = 1000;
+const MAX_PRUNE: usize = 10_000;
+const COUNT_BUILDS: &str = "SELECT count(*) FROM (SELECT 1 FROM builds LIMIT ?1)";
+const COUNT_STREAMS: &str = "SELECT count(*) FROM (SELECT 1 FROM streams LIMIT ?1)";
+const COUNT_EVENTS: &str = "SELECT count(*) FROM (SELECT 1 FROM events LIMIT ?1)";
+const PRUNE_PREFIX: &str = "DELETE FROM events WHERE instance=?1 AND boot=?2 AND sequence IN (SELECT sequence FROM events WHERE instance=?1 AND boot=?2 AND sequence<=?3 ORDER BY sequence LIMIT ?4)";
+
+/// Provisional logical row limits, not disk byte limits. No automatic eviction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreLimits {
+    pub builds: u32,
+    pub streams: u32,
+    pub events: u32,
+}
+impl Default for StoreLimits {
+    fn default() -> Self {
+        Self { builds: 10_000, streams: 100_000, events: 1_000_000 }
+    }
+}
+
 const TIMELINE_FIRST: &str = "SELECT sequence,kind,site FROM events INDEXED BY events_actor WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 ORDER BY sequence LIMIT ?5";
 const TIMELINE_AFTER: &str = "SELECT sequence,kind,site FROM events INDEXED BY events_actor WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 AND sequence>?5 ORDER BY sequence LIMIT ?6";
 
@@ -63,6 +82,15 @@ impl Store {
     /// Parse the entire bounded capture before touching persistent state.
     /// Each stream is append-only; overlapping captures are rejected, not deduplicated.
     pub fn ingest(&mut self, reader: impl BufRead) -> Result<EventSummary, String> {
+        self.ingest_with_limits(reader, StoreLimits::default())
+    }
+
+    /// Reject the complete capture if any logical row quota would be exceeded.
+    /// Limits apply to this call and are not persistent configuration.
+    pub fn ingest_with_limits(&mut self, reader: impl BufRead, limits: StoreLimits) -> Result<EventSummary, String> {
+        if limits.builds == 0 || limits.streams == 0 || limits.events == 0 {
+            return Err("invalid store row quota".into());
+        }
         let (summary, records) = parse_capture(reader)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
         for e in records {
@@ -98,8 +126,28 @@ impl Store {
                 params![e.instance,e.boot,&seq[..],e.actor,&inc[..],e.kind,
                     site.as_ref().map(|s| &s[..])]).map_err(db)?;
         }
+        // Count at most limit+1 rows per table. The immediate transaction
+        // serializes competing writers, including the admission decision.
+        for (sql, limit) in [(COUNT_BUILDS, limits.builds), (COUNT_STREAMS, limits.streams), (COUNT_EVENTS, limits.events)] {
+            let bound = i64::from(limit);
+            let count: i64 = tx.query_row(sql, [bound + 1], |r| r.get(0)).map_err(db)?;
+            if count > bound { return Err("store row quota exceeded".into()); }
+        }
         tx.commit().map_err(db)?;
         Ok(summary)
+    }
+
+    /// Explicit, bounded local retention. Remove only the oldest event rows
+    /// in the exact selected stream through an inclusive sequence cutoff.
+    /// Build/stream identities and high-water marks are never removed here.
+    /// This is not an automatic eviction policy or a disk reclamation guarantee.
+    pub fn prune_prefix(&mut self, instance: &str, boot: &str, through: u64, limit: usize) -> Result<usize, String> {
+        if limit == 0 || limit > MAX_PRUNE { return Err("invalid retention limit".into()); }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let seq = through.to_be_bytes();
+        let removed = tx.execute(PRUNE_PREFIX, params![instance, boot, &seq[..], limit as i64]).map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(removed)
     }
 
     /// Exact actor-incarnation timeline, ordered by local observed sequence only.

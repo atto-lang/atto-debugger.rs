@@ -24,6 +24,8 @@ jobs:
       - run: node formal/event_identity_model.mjs
       - run: python3 formal/sqlite_store_reference.py
       - run: python3 -O formal/sqlite_store_reference.py
+      - run: python3 formal/event_vocabulary_reference.py
+      - run: python3 -O formal/event_vocabulary_reference.py
       - run: node formal/local_fixture_model.mjs
       - run: node formal/local_fifo_model.mjs
       - run: node formal/advisory_retirement_model.mjs
@@ -32,3 +34,5 @@ jobs:
       - run: python3 -O formal/store_timeline_check.py
       - run: python3 formal/store_crash_check.py
       - run: python3 -O formal/store_crash_check.py
+      - run: python3 formal/store_retention_check.py
+      - run: python3 -O formal/store_retention_check.py

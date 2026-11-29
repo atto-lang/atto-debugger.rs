@@ -38,6 +38,11 @@ jobs:
       - run: python3 -O formal/store_crash_check.py
       - run: python3 formal/store_retention_check.py
       - run: python3 -O formal/store_retention_check.py
+      - run: python3 formal/manifest_membership_reference.py
+      - run: python3 -O formal/manifest_membership_reference.py
+      - run: node formal/site_snapshot_pin_model.mjs
       - run: python3 formal/store_admission_check.py
       - run: python3 -O formal/store_admission_check.py
       - run: node formal/retention_admission_model.mjs
+      - run: python3 formal/store_quota_preflight.py
+      - run: python3 -O formal/store_quota_preflight.py

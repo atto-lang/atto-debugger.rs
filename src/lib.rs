@@ -39,4 +39,4 @@ pub use site_correlation::{DeclaredSiteMap, SiteKey, SiteMatch};
 #[cfg(feature = "artifact-binding")]
 mod artifact_binding;
 #[cfg(feature = "artifact-binding")]
-pub use artifact_binding::ByteMatchedSiteMap;
+pub use artifact_binding::{ByteMatchedSiteMap, IndexLookup, IndexLookupState};

@@ -116,7 +116,14 @@ impl Store {
             return Err("invalid store row quota".into());
         }
         let (summary, records) = parse_capture(reader)?;
+        // Every successfully admitted record creates exactly one event row.
+        // Check that capacity before writing any identities or watermarks.
+        let incoming = i64::try_from(records.len()).map_err(|_| "capture row count overflow")?;
+        let remaining = i64::from(limits.events).checked_sub(incoming)
+            .filter(|n| *n >= 0).ok_or("store row quota exceeded")?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let existing: i64 = tx.query_row(COUNT_EVENTS, [remaining + 1], |r| r.get(0)).map_err(db)?;
+        if existing > remaining { return Err("store row quota exceeded".into()); }
         for e in records {
             let b = &e.identity;
             tx.execute("INSERT INTO builds VALUES (?1,?2,?3,?4) ON CONFLICT(build) DO NOTHING",
@@ -150,9 +157,10 @@ impl Store {
                 params![e.instance,e.boot,&seq[..],e.actor,&inc[..],e.kind,
                     site.as_ref().map(|s| &s[..])]).map_err(db)?;
         }
-        // Count at most limit+1 rows per table. The immediate transaction
-        // serializes competing writers, including the admission decision.
-        for (sql, limit) in [(COUNT_BUILDS, limits.builds), (COUNT_STREAMS, limits.streams), (COUNT_EVENTS, limits.events)] {
+        // Build and stream identities may already exist, so count these
+        // after inserting. The event count was reserved before any writes.
+        // The immediate transaction serializes competing writers.
+        for (sql, limit) in [(COUNT_BUILDS, limits.builds), (COUNT_STREAMS, limits.streams)] {
             let bound = i64::from(limit);
             let count: i64 = tx.query_row(sql, [bound + 1], |r| r.get(0)).map_err(db)?;
             if count > bound { return Err("store row quota exceeded".into()); }

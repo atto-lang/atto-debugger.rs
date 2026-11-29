@@ -7,12 +7,38 @@ const MANIFEST_LIMIT: usize = 16 * 1024 * 1024;
 const MAP_LIMIT: usize = 1024 * 1024;
 const SITE_LIMIT: usize = 10_000;
 const HEADER: &str = "atto-debug-probe-map-v0";
+const PINNED_HEADER: &str = "atto-debug-probe-map-v1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IndexPins { manifest: String, facts: String, config: String }
+
+/// A request for the local AttoIndex site_membership API. Not a membership result.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IndexLookup<'a> {
+    pub manifest: &'a str,
+    pub facts: &'a str,
+    pub config: &'a str,
+    pub site: &'a SiteKey,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum IndexLookupState<'a> {
+    NoOrdinal,
+    Unmapped,
+    MissingSnapshotPins,
+    Request(IndexLookup<'a>),
+}
+
+fn digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 /// A map derived from digest-matching bytes, not from a separate caller-supplied
 /// list. This does not establish that the artifact was run, that its manifest
 /// is genuine, or that the declared semantic site belongs to AttoIndex.
 pub struct ByteMatchedSiteMap {
     map: DeclaredSiteMap,
+    pins: Option<IndexPins>,
 }
 
 fn check(bytes: &[u8], expected: &str, limit: usize) -> Result<(), &'static str> {
@@ -35,7 +61,21 @@ impl ByteMatchedSiteMap {
         check(map_bytes, &identity.probe_map, MAP_LIMIT)?;
         let text = std::str::from_utf8(map_bytes).map_err(|_| "invalid map UTF-8")?;
         let mut lines = text.lines();
-        if lines.next() != Some(HEADER) { return Err("invalid map header"); }
+        let header = lines.next().ok_or("missing map header")?;
+        let pins = if header == HEADER {
+            None
+        } else {
+            let fields: Vec<_> = header.split('\t').collect();
+            let [version, build, artifact, manifest, facts, config] = fields.as_slice() else {
+                return Err("invalid pinned map header");
+            };
+            if *version != PINNED_HEADER || *build != identity.build.as_str() ||
+                *artifact != identity.artifact.as_str() || *manifest != identity.static_manifest.as_str() ||
+                !digest(facts) || !digest(config) {
+                return Err("invalid pinned map identity");
+            }
+            Some(IndexPins { manifest: (*manifest).into(), facts: (*facts).into(), config: (*config).into() })
+        };
         let mut entries = Vec::new();
         for line in lines {
             if entries.len() == SITE_LIMIT { return Err("map row budget exceeded"); }
@@ -52,13 +92,29 @@ impl ByteMatchedSiteMap {
             entries.push((n, SiteKey { unit: unit.into(), local_id: local_id.into() }));
         }
         let map = DeclaredSiteMap::new(identity, &entries)?;
-        Ok(Self { map })
+        Ok(Self { map, pins })
     }
 
     /// Candidate lookup remains unverified for compiler provenance and site membership.
     pub fn correlate(&self, observed: &BuildIdentity, ordinal: Option<u64>)
         -> Result<SiteMatch<'_>, &'static str> {
         self.map.correlate(observed, ordinal)
+    }
+
+    /// Build an exact snapshot lookup request from the checked map bytes only.
+    /// This does not contact an index or establish membership or authorization.
+    pub fn index_lookup(&self, observed: &BuildIdentity, ordinal: Option<u64>)
+        -> Result<IndexLookupState<'_>, &'static str> {
+        Ok(match self.map.correlate(observed, ordinal)? {
+            SiteMatch::NoOrdinal => IndexLookupState::NoOrdinal,
+            SiteMatch::Unmapped => IndexLookupState::Unmapped,
+            SiteMatch::DeclaredCandidate(site) => match &self.pins {
+                None => IndexLookupState::MissingSnapshotPins,
+                Some(pins) => IndexLookupState::Request(IndexLookup {
+                    manifest: &pins.manifest, facts: &pins.facts, config: &pins.config, site,
+                }),
+            },
+        })
     }
 }
 
@@ -106,4 +162,40 @@ mod tests {
             assert!(ByteMatchedSiteMap::from_bytes(identity(map), ARTIFACT, MANIFEST, map).is_err());
         }
     }
+    #[test]
+    fn pinned_map_lookup_requests_are_derived_from_checked_bytes() {
+        let legacy = ByteMatchedSiteMap::from_bytes(identity(MAP), ARTIFACT, MANIFEST, MAP).unwrap();
+        assert_eq!(legacy.index_lookup(&identity(MAP), Some(0)), Ok(IndexLookupState::MissingSnapshotPins));
+        let base = identity(MAP);
+        let facts = "f".repeat(64);
+        let config = "e".repeat(64);
+        let map = format!("{PINNED_HEADER}\t{}\t{}\t{}\t{facts}\t{config}\n0\ta.atto\tf/0/site/0\n",
+            base.build, base.artifact, base.static_manifest);
+        let id = identity(map.as_bytes());
+        let pinned = ByteMatchedSiteMap::from_bytes(id.clone(), ARTIFACT, MANIFEST, map.as_bytes()).unwrap();
+        let IndexLookupState::Request(request) = pinned.index_lookup(&id, Some(0)).unwrap() else { panic!("expected request"); };
+        assert_eq!(request.manifest, id.static_manifest);
+        assert_eq!(request.facts, facts);
+        assert_eq!(request.config, config);
+        assert_eq!(request.site.unit, "a.atto");
+        assert_eq!(request.site.local_id, "f/0/site/0");
+        assert_eq!(pinned.index_lookup(&id, None), Ok(IndexLookupState::NoOrdinal));
+        assert_eq!(pinned.index_lookup(&id, Some(1)), Ok(IndexLookupState::Unmapped));
+        let mut other = id.clone();
+        other.build = "b".repeat(64);
+        assert!(pinned.index_lookup(&other, None).is_err());
+        assert!(ByteMatchedSiteMap::from_bytes(other, ARTIFACT, MANIFEST, map.as_bytes()).is_err());
+        let changed = map.replace(&facts, &"0".repeat(64));
+        assert!(ByteMatchedSiteMap::from_bytes(id.clone(), ARTIFACT, MANIFEST, changed.as_bytes()).is_err());
+        // A self-consistent new declaration is not authentication. Its new
+        // fact pin must still be checked against a real local index snapshot.
+        let changed_id = identity(changed.as_bytes());
+        let changed_map = ByteMatchedSiteMap::from_bytes(changed_id.clone(), ARTIFACT, MANIFEST, changed.as_bytes()).unwrap();
+        let IndexLookupState::Request(changed_request) = changed_map.index_lookup(&changed_id, Some(0)).unwrap() else { panic!("expected request"); };
+        assert_eq!(changed_request.facts, "0".repeat(64));
+        assert!(changed_map.index_lookup(&id, Some(0)).is_err());
+        let bad = map.replace(&config, "bad");
+        assert!(ByteMatchedSiteMap::from_bytes(identity(bad.as_bytes()), ARTIFACT, MANIFEST, bad.as_bytes()).is_err());
+    }
+
 }

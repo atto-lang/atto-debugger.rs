@@ -72,3 +72,17 @@ fn explicit_retention_preserves_sequence_fence_and_other_streams() {
     assert_eq!(s.prune_prefix("i","b",u64::MAX,1).unwrap(),1);
     assert!(s.ingest(row("b",u64::MAX,"a",0).as_bytes()).is_err());
 }
+
+#[test]
+fn event_quota_preflight_rejects_without_advancing_any_stream() {
+    let mut s = Store::memory().unwrap();
+    let limits = StoreLimits { builds: 2, streams: 2, events: 1 };
+    let input = row("b",0,"a",0) + &row("other",0,"a",0);
+    assert!(s.ingest_with_limits(input.as_bytes(), limits).is_err());
+    assert!(s.timeline("i","b","a",0,None,10).unwrap().is_empty());
+    s.ingest_with_limits(row("b",0,"a",0).as_bytes(), limits).unwrap();
+    assert!(s.ingest_with_limits(row("b",1,"a",0).as_bytes(), limits).is_err());
+    assert_eq!(s.prune_prefix("i","b",0,1).unwrap(),1);
+    s.ingest_with_limits(row("b",1,"a",0).as_bytes(), limits).unwrap();
+    assert_eq!(s.timeline("i","b","a",0,None,10).unwrap()[0].sequence,1);
+}

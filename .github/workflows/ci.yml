@@ -26,3 +26,4 @@ jobs:
       - run: python3 -O formal/sqlite_store_reference.py
       - run: python3 formal/event_vocabulary_reference.py
       - run: python3 -O formal/event_vocabulary_reference.py
+      - run: node formal/store_quota_model.mjs

@@ -32,7 +32,13 @@ fn key_part(s: &str) -> bool {
         && !s.chars().any(char::is_control)
 }
 fn valid_key(key: &SiteKey) -> bool {
-    if !key_part(&key.unit) || !key_part(&key.local_id) { return false; }
+    // Match AttoIndex's canonical workspace-relative unit path rule.
+    // The unit is an identity only, not a filesystem path to open.
+    if !key_part(&key.unit) || !key_part(&key.local_id)
+        || key.unit.contains(':') || key.unit.contains('\\')
+        || key.unit.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return false;
+    }
     let Some((function, ordinal)) = key.local_id.rsplit_once("/site/") else { return false; };
     !function.is_empty() && !ordinal.is_empty()
         && ordinal.bytes().all(|b| b.is_ascii_digit())
@@ -116,7 +122,7 @@ mod tests {
         for local in ["", "f/0", "f/0/site/00", "f/0/site/+1", "f/0/site/18446744073709551616", "::f/site/0"] {
             assert!(DeclaredSiteMap::new(id.clone(), &[(0, key("a.atto", local))]).is_err());
         }
-        for unit in ["", "a::b", "a\nb"] {
+        for unit in ["", "a::b", "a\nb", "/a.atto", "a//b.atto", "./a.atto", "a/../b.atto", "a\\b.atto", "C:a.atto", "a.atto/"] {
             assert!(DeclaredSiteMap::new(id.clone(), &[(0, key(unit, "f/0/site/0"))]).is_err());
         }
         let too_many = vec![(0, a.clone()); MAX_SITES + 1];

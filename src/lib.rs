@@ -24,3 +24,7 @@ pub use launch_plan::{launch_intent, LaunchIntent};
 pub mod activation;
 /// Synthetic, local, fixed-capacity diagnostic fixture.
 pub mod local_activation;
+
+
+/// Fixed-capacity synthetic host event capture; no production attachment.
+pub mod capture;

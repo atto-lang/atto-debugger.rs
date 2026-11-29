@@ -12,3 +12,7 @@ AttoIndex [FACTS_V1](https://github.com/atto-lang/atto-index.rs/blob/main/docs/F
 This draft implements syntactic and within-capture consistency only. No authentication, actual manifest loading, site resolution, runtime event production, transport or backend parity. A site observation means a declared numeric ordinal, not a successful join. Host parsing may allocate; no guest allocation or GC claim.
 
 The bounded abstract reference model is `node formal/event_identity_model.mjs`. Actual Rust admission tests are in `tests/event_v1.rs`; the model alone does not qualify the implementation.
+
+## Shared instrumentation alignment
+
+[atto-common-source #121](https://github.com/atto-lang/atto-common-source/pull/121) defines a separate proposed core diagnostics/trace API. Its numeric phase identifiers classify operation categories, not compiler-issued per-site ordinals. The debugger must not interpret those phase IDs as source sites or equate a trace span with an actor lifecycle event. Share exact build and static-manifest identity where producers can establish it; retain a distinct diagnostic map. Disabled probes must branch before clock reads, allocation and I/O in a future runtime adapter. For a same-artifact experiment require dormant, active and dormant-again observations and explicit loss/cleanup receipts. Current admission is offline only; none of these compiler/runtime conditions is established by the parser.

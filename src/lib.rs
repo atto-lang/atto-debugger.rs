@@ -23,6 +23,11 @@ pub use launch_plan::{launch_intent, LaunchIntent};
 mod event_v1;
 pub use event_v1::{summarize_v1, BuildIdentity, EventSummary};
 
+#[cfg(feature = "sqlite-store")]
+mod store;
+#[cfg(feature = "sqlite-store")]
+pub use store::{Store, TimelineEvent};
+
 /// Serialized host lifecycle bookkeeping (not authorization or transport).
 pub mod activation;
 /// Synthetic, local, fixed-capacity diagnostic fixture.

@@ -41,10 +41,27 @@ fn decimal(s: &str) -> Result<u64, String> {
     s.parse().map_err(|_| "unsigned decimal overflow".into())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EventRecord {
+    pub(crate) identity: BuildIdentity,
+    pub(crate) instance: String,
+    pub(crate) boot: String,
+    pub(crate) sequence: u64,
+    pub(crate) actor: String,
+    pub(crate) incarnation: u64,
+    pub(crate) kind: String,
+    pub(crate) site: Option<u64>,
+}
+
 /// All identities are declared, not authenticated. A stream is instance + boot.
 /// A site ordinal is local to its exact probe map; it is not a source position.
 /// Reject the entire capture on malformed or inconsistent input.
 pub fn summarize_v1(reader: impl BufRead) -> Result<EventSummary, String> {
+    Ok(parse_capture(reader)?.0)
+}
+
+pub(crate) fn parse_capture(reader: impl BufRead) -> Result<(EventSummary, Vec<EventRecord>), String> {
+    let mut records = Vec::new();
     let mut text = String::new();
     reader.take(MAX_BYTES + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
     if text.len() as u64 > MAX_BYTES { return Err("input budget exceeded".into()); }
@@ -67,10 +84,11 @@ pub fn summarize_v1(reader: impl BufRead) -> Result<EventSummary, String> {
         }
         let seq = decimal(sequence)?;
         let inc = decimal(incarnation)?;
-        if *site != "-" {
-            let _ordinal = decimal(site)?;
+        let site = if *site == "-" { None } else {
+            let ordinal = decimal(site)?;
             result.site_observations += 1;
-        }
+            Some(ordinal)
+        };
         let identity = BuildIdentity { build: (*build).into(), artifact: (*artifact).into(),
             static_manifest: (*manifest).into(), probe_map: (*map).into() };
         if let Some(previous) = builds.get(*build) {
@@ -85,6 +103,11 @@ pub fn summarize_v1(reader: impl BufRead) -> Result<EventSummary, String> {
             }
             if seq - *last > 1 { result.gap_intervals += 1; }
         }
+        records.push(EventRecord {
+            identity: identity.clone(), instance: (*instance).into(), boot: (*boot).into(),
+            sequence: seq, actor: (*actor).into(), incarnation: inc,
+            kind: (*kind).into(), site,
+        });
         streams.insert(key, (identity, seq));
         actors.insert((*instance, *boot, *actor, inc));
         result.events += 1;
@@ -93,5 +116,5 @@ pub fn summarize_v1(reader: impl BufRead) -> Result<EventSummary, String> {
     result.streams = streams.len();
     result.actor_incarnations = actors.len();
     result.builds = builds.len();
-    Ok(result)
+    Ok((result, records))
 }

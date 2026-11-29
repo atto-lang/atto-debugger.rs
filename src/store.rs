@@ -1,0 +1,120 @@
+//! Optional host-only SQLite persistence. Local application-owned database only.
+use crate::event_v1::parse_capture;
+use crate::EventSummary;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::{io::BufRead, path::Path};
+
+const SCHEMA: &str = include_str!("schema.sql");
+const MAX_QUERY: usize = 1000;
+const TIMELINE_FIRST: &str = "SELECT sequence,kind,site FROM events INDEXED BY events_actor WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 ORDER BY sequence LIMIT ?5";
+const TIMELINE_AFTER: &str = "SELECT sequence,kind,site FROM events INDEXED BY events_actor WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 AND sequence>?5 ORDER BY sequence LIMIT ?6";
+
+pub struct Store { conn: Connection }
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TimelineEvent {
+    pub sequence: u64,
+    pub kind: String,
+    pub site: Option<u64>,
+}
+fn unpack(bytes: Vec<u8>) -> Result<u64, String> {
+    let array: [u8; 8] = bytes.try_into().map_err(|_| "invalid stored ordinal")?;
+    Ok(u64::from_be_bytes(array))
+}
+fn db(e: rusqlite::Error) -> String { e.to_string() }
+
+impl Store {
+    /// The path must identify a trusted, application-owned local database.
+    /// Unknown schema versions are rejected; no automatic migration.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::initialize(Connection::open(path).map_err(db)?)
+    }
+    pub fn memory() -> Result<Self, String> {
+        Self::initialize(Connection::open_in_memory().map_err(db)?)
+    }
+    fn initialize(mut conn: Connection) -> Result<Self, String> {
+        conn.pragma_update(None, "foreign_keys", true).map_err(db)?;
+        conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(db)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
+        match version {
+            0 => {
+                let objects: i64 = tx.query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+                    [], |r| r.get(0)).map_err(db)?;
+                if objects != 0 { return Err("nonempty unversioned database".into()); }
+                tx.execute_batch(SCHEMA).map_err(db)?;
+            }
+            1 => {},
+            _ => return Err("unsupported store version".into()),
+        }
+        tx.commit().map_err(db)?;
+        Ok(Self { conn })
+    }
+
+    /// Parse the entire bounded capture before touching persistent state.
+    /// Each stream is append-only; overlapping captures are rejected, not deduplicated.
+    pub fn ingest(&mut self, reader: impl BufRead) -> Result<EventSummary, String> {
+        let (summary, records) = parse_capture(reader)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        for e in records {
+            let b = &e.identity;
+            tx.execute("INSERT INTO builds VALUES (?1,?2,?3,?4) ON CONFLICT(build) DO NOTHING",
+                params![b.build,b.artifact,b.static_manifest,b.probe_map]).map_err(db)?;
+            let previous: (String,String,String) = tx.query_row(
+                "SELECT artifact,static_manifest,probe_map FROM builds WHERE build=?1",
+                params![b.build], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(db)?;
+            if previous != (b.artifact.clone(),b.static_manifest.clone(),b.probe_map.clone()) {
+                return Err("stored build identity conflict".into());
+            }
+            let old: Option<(String,Vec<u8>)> = tx.query_row(
+                "SELECT build,last_sequence FROM streams WHERE instance=?1 AND boot=?2",
+                params![e.instance,e.boot], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(db)?;
+            let seq = e.sequence.to_be_bytes();
+            match old {
+                Some((build,last)) => {
+                    if build != b.build || e.sequence <= unpack(last)? {
+                        return Err("stored stream identity or sequence conflict".into());
+                    }
+                    tx.execute("UPDATE streams SET last_sequence=?3 WHERE instance=?1 AND boot=?2",
+                        params![e.instance,e.boot,&seq[..]]).map_err(db)?;
+                }
+                None => {
+                    tx.execute("INSERT INTO streams VALUES (?1,?2,?3,?4)",
+                        params![e.instance,e.boot,b.build,&seq[..]]).map_err(db)?;
+                }
+            }
+            let inc = e.incarnation.to_be_bytes();
+            let site = e.site.map(u64::to_be_bytes);
+            tx.execute("INSERT INTO events VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![e.instance,e.boot,&seq[..],e.actor,&inc[..],e.kind,
+                    site.as_ref().map(|s| &s[..])]).map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+        Ok(summary)
+    }
+
+    /// Exact actor-incarnation timeline, ordered by local observed sequence only.
+    /// No claim of completeness, provenance or causality. Limit is mandatory.
+    pub fn timeline(&self, instance: &str, boot: &str, actor: &str,
+        incarnation: u64, after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
+        if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
+        let inc = incarnation.to_be_bytes();
+        let cursor = after.map(u64::to_be_bytes);
+        // Separate the first page from a cursor page so the latter can seek
+        // on the complete actor-incarnation key and exclusive sequence.
+        let mut stmt = self.conn.prepare(if cursor.is_some() { TIMELINE_AFTER } else { TIMELINE_FIRST }).map_err(db)?;
+        let mut rows = match cursor.as_ref() {
+            Some(seq) => stmt.query(params![instance,boot,actor,&inc[..],&seq[..],limit as i64]),
+            None => stmt.query(params![instance,boot,actor,&inc[..],limit as i64]),
+        }.map_err(db)?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().map_err(db)? {
+            let sequence = unpack(r.get(0).map_err(db)?)?;
+            let kind = r.get(1).map_err(db)?;
+            let raw_site: Option<Vec<u8>> = r.get(2).map_err(db)?;
+            out.push(TimelineEvent { sequence, kind, site: raw_site.map(unpack).transpose()? });
+        }
+        Ok(out)
+    }
+}

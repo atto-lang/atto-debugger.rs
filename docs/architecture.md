@@ -25,3 +25,5 @@ Run cargo test and cargo test --release, plus node formal/summary_model.mjs. The
 The Rust differential integration test exhausts the same finite domain against the actual library; see [evidence classification](../proofs/README.md). No claim of passing Rust execution is made until CI or an exact-tree local run succeeds.
 
 The additive [event v1 admission profile](EVENT_V1.md) lives in `src/event_v1.rs` and `schema/event-v1.json`. No actual companion-site join is implemented.
+
+The optional host-only SQLite persistence layer is described in [STORE.md](STORE.md). The default core remains dependency-free.

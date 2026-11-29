@@ -21,3 +21,6 @@ Model stream identity, actor reincarnation, observation loss, noninterference, d
 Consider optimization of bounded analysis over exported events in a separate host process only, after measuring interpreter or AOT query performance. Sealed guest AOT remains independent. No runtime guest code injection or remote expression execution.
 
 No production attachment, web/MCP server, formal proof, compiler hooks, or backend parity is implemented by the initial offline prototype.
+
+## Dynamic activation contract (P0 design, P1 integration)
+See [debugger activation](DEBUGGER_ACTIVATION.md) for the common CLI/runtime activation contract, stripped/dormant/active distinction, explicit local transport policy, and finite offline lifecycle model. No production listener or compiler integration is provided by this change.

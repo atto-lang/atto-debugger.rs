@@ -13,7 +13,7 @@ Align with the companion AttoIndex and AttoCoverage Rust tools, without copying 
 | tests/fixtures/ | Synthetic inputs and expected CLI output |
 | formal/ | Independent executable reference models |
 | docs/ | Contracts, roadmap, evidence limitations |
-| proofs/ | Reserved for independently checked proof artifacts, not yet implemented |
+| proofs/ | Evidence classification and future independently checked proof artifacts |
 | tools/ | Reserved for reproducible fixture/evidence utilities |
 | web/ | Reserved for a separate local read-only workbench; no server implemented |
 
@@ -21,3 +21,5 @@ Future static joins require exact compiler build/map identity. Coverage counters
 
 ## Qualification
 Run cargo test and cargo test --release, plus node formal/summary_model.mjs. The finite model enumerates nonempty sequences of up to four events drawn from two boots, three ordinal values and two actor incarnations. It compares stream/actor/gap aggregation against a grouped oracle. It is deliberately not a Rust differential test. Cargo integration tests compare the real CLI and library using the same checked-in fixture.
+
+The Rust differential integration test exhausts the same finite domain against the actual library; see [evidence classification](../proofs/README.md). No claim of passing Rust execution is made until CI or an exact-tree local run succeeds.

@@ -16,3 +16,4 @@ jobs:
         with:
           node-version: '22'
       - run: node formal/summary_model.mjs
+      - run: node formal/activation_resources_model.mjs

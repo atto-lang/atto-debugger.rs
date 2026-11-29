@@ -1,4 +1,6 @@
 //! Offline diagnostic event summary. No network, guest control, or payload capture.
+mod guest_receipt;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 
@@ -76,8 +78,16 @@ fn summarize(reader: impl BufRead) -> Result<Summary, String> {
 }
 
 fn main() {
-    if std::env::args().skip(1).collect::<Vec<_>>() != ["summarize"] {
-        eprintln!("usage: atto-debugger summarize < capture.tsv");
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["compare-guest"] {
+        match guest_receipt::compare(io::stdin().lock()) {
+            Ok(()) => println!("declared_outcomes_match=true provenance=unverified guest_parity_certified=false"),
+            Err(e) => { eprintln!("invalid receipt: {e}"); std::process::exit(1); }
+        }
+        return;
+    }
+    if args != ["summarize"] {
+        eprintln!("usage: atto-debugger summarize < capture.tsv | atto-debugger compare-guest < receipts.tsv");
         std::process::exit(2);
     }
     match summarize(io::stdin().lock()) {

@@ -5,7 +5,17 @@ use std::io;
 const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nNo live attachment or listener is implemented.\n";
 
 fn main() {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let args = match std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(args) => args,
+        Err(_) => {
+            eprintln!("invalid command arguments: expected UTF-8");
+            std::process::exit(2);
+        }
+    };
     if args.is_empty() || args == ["--help"] || args == ["-h"] {
         print!("{HELP}");
         return;

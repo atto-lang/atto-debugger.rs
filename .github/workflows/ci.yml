@@ -20,3 +20,4 @@ jobs:
       - run: node formal/virtual_clock_replay_model.mjs
       - run: node formal/local_fixture_model.mjs
       - run: cargo run --release --example local_fixture_measure
+      - run: node formal/local_fifo_model.mjs

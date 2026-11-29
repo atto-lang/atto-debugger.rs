@@ -48,3 +48,20 @@ fn sequence_boundaries_and_independent_streams() {
     assert_eq!((s.streams, s.actors, s.sequence_gaps), (2, 2, 1));
     assert!(summarize((input + &row("b1", u64::MAX)).as_bytes()).is_err());
 }
+
+#[test]
+fn launch_plan_reports_intent_not_listener_state() {
+    let exe = env!("CARGO_BIN_EXE_atto-debugger");
+    let out = Command::new(exe).args(["plan-launch", "--capability=dynamic", "--debugger", "--debugger-port=7420"]).output().unwrap();
+    assert!(out.status.success());
+    let output = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(output.trim_end(), "intent=RequestTcpDiagnostics(7420) capability=declared_only listener_started=false authorization=unverified");
+    for args in [
+        ["plan-launch", "--capability=none", "--debugger"],
+        ["plan-launch", "--capability=dynamic", "--debugger-port=7420"],
+    ] {
+        let out = Command::new(exe).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+    }
+}

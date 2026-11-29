@@ -40,6 +40,9 @@ fn qualifies(actual: &[Outcome], expected: &[Outcome]) -> bool { actual == expec
 fn worker_counts_agree_with_oracle() {
     for domains in [1, 2, 17, 257] {
         let oracle = expected(domains);
+        for (domain, value) in [(0, 7996254201273892896u64), (1, 10394846601052370977u64), (16, 9480244450310438960u64), (256, 13293354112149078304u64)] {
+            if domain < domains { assert_eq!(oracle[domain].value, value); }
+        }
         for workers in [1, 2, 4, 8] {
             let observed = workload(workers, domains);
             assert!(qualifies(&observed, &oracle));

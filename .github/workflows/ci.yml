@@ -48,3 +48,4 @@ jobs:
       - run: python3 -O formal/store_quota_preflight.py
       - run: python3 formal/retention_receipt_check.py
       - run: python3 -O formal/retention_receipt_check.py
+      - run: node formal/retention_receipt_model.mjs

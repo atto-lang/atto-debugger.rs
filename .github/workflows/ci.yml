@@ -24,3 +24,5 @@ jobs:
       - run: node formal/event_identity_model.mjs
       - run: python3 formal/sqlite_store_reference.py
       - run: python3 -O formal/sqlite_store_reference.py
+      - run: python3 formal/event_vocabulary_reference.py
+      - run: python3 -O formal/event_vocabulary_reference.py

@@ -32,3 +32,6 @@ pub use store::{Store, StoreLimits, TimelineEvent};
 pub mod activation;
 /// Synthetic, local, fixed-capacity diagnostic fixture.
 pub mod local_activation;
+
+mod site_correlation;
+pub use site_correlation::{DeclaredSiteMap, SiteKey, SiteMatch};

@@ -2,8 +2,18 @@
 use atto_debugger::{summarize, compare_guest, check_space_turns, launch_intent};
 use std::io;
 
+const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nNo live attachment or listener is implemented.\n";
+
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.is_empty() || args == ["--help"] || args == ["-h"] {
+        print!("{HELP}");
+        return;
+    }
+    if args == ["--version"] || args == ["-V"] {
+        println!("atto-debugger {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.first().map(String::as_str) == Some("plan-launch") {
         match launch_intent(&args[1..]) {
             Ok(intent) => println!("intent={intent:?} capability=declared_only listener_started=false authorization=unverified"),

@@ -72,3 +72,21 @@ Existing integration candidates: atto-source.rs#161 restricted compiler-emitted 
 `atto-debugger check-space-turns < turns.tsv` accepts a bounded flat trace with eight TSV fields: version `space-turn-v1`, run identifier, build SHA-256, ordinal (starting at zero), memory-space identifier, guest thread identifier, turn identifier, and action (enter or exit). Ordinals must be contiguous; all rows must declare the same run/build. An enter requires that neither its space nor its thread has an active turn; exits must match the exact space/thread/turn; turn identities cannot be reused within a space; all observed turns must close. Independent spaces can progress on distinct threads; successive turns in one space may migrate between threads. Nested callbacks are outside the flat trace profile and must not be silently flattened. A check is a structural check of declared observations only: no producer, complete instrumentation, real thread identity, alias-to-space mapping, provenance, or scheduler parity is authenticated. Never use this checker as proof that a runtime is single-threaded. Actual compiler-native fixtures must separately establish observed execution identities and instrumentation completeness.
 
 The v0 outcome comparator passed actual debug and release Cargo tests in private carrier run 46302661946 at source bd21375a, but the new trace checker requires a fresh compiled test receipt. Source compiler export restrictions remain in force.
+
+
+## Virtual-time replay reference (v0)
+
+The source-free `formal/virtual_clock_replay_model.mjs` test models two independent actors with deadlines 2 and 3, abstract READY/WAITING/RUNNABLE/DONE states and outcomes 17 and 25. Ready work prevents clock advancement, due timers take priority, the next idle clock jump is to the earliest pending deadline, and every decision must be enabled in the current state. The local Node 22.16.0 execution of the exact file blob 96bf8f3bbac23051a417146411c67472f089fddb explored 10 states, 10 distinct edges and two complete traces, and rejected five invalid logs. This is a finite replay consistency test using one shared transition relation, not an independent runtime oracle, replay authentication, general liveness, real clock virtualization or guest execution.
+
+### Portable acceptance requirements for backend adapters
+
+| Fixture | Observed requirement | Qualification |
+| --- | --- | --- |
+| virtual-time-idle | time advances only at idle; earliest deadline fires first | actual compiled guest and scheduler, independently measured |
+| virtual-time-tie | stable documented tie order for identical deadlines | same inputs and repeated runs |
+| replay-decision | exact enabled decision sequence and final guest outputs | fresh process, same executable and initial inputs |
+| replay-divergence | reject impossible, missing and trailing decisions | negative controls on actual replay driver |
+| replay-external-input | declared synthetic inputs and completion order reproduced | no dependence on wall clock or live I/O |
+| replay-cancel | cancelled generation cannot consume stale completion | actual cleanup and incarnation ledger |
+
+Record backend, source and artifact digests, toolchain, scheduling mode, observed worker identity, initial input identity, event sequence, virtual clock policy version and terminal results. Bind these records to authenticated executed CI separately. Do not record private application payloads in this synthetic fixture; do not infer deterministic behavior from worker count, compare-guest output, or a structurally valid replay log. All real backend adapter statuses remain NOT_EXECUTED. Existing Rust #161 test compares restricted generated guest frames on one JS thread and Node workers, not virtual-time or full scheduler replay. The shared platform-conformance contract should adopt these cases after reconciling supervision #246 and event-sourcing #479; no claim that event-sourcing replay is scheduler replay.

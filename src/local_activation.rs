@@ -410,4 +410,60 @@ mod tests {
         assert!(accounting.drain_saturated);
     }
 
+
+    // Exercise the actual fixed storage against an independent allocating FIFO
+    // oracle; allocations belong to the test harness, not the fixture path.
+    #[test]
+    fn exhaustive_buffer_differential() {
+        fn check<const N: usize>() {
+            use std::collections::VecDeque;
+            for mut word in 0usize..4usize.pow(6) {
+                let mut actual = Buffer::<N>::new();
+                let mut expected = VecDeque::new();
+                let (mut dropped, mut drained) = (0u64, 0u64);
+                for _ in 0..6 {
+                    let op = word % 4;
+                    word /= 4;
+                    match op {
+                        0 | 1 => {
+                            let event = e(op as u64, Kind::ActorStarted);
+                            let result = if expected.len() == N {
+                                dropped += 1;
+                                Record::Full
+                            } else {
+                                expected.push_back(event);
+                                Record::Stored
+                            };
+                            assert_eq!(actual.push(event), result);
+                        }
+                        2 => {
+                            let next = expected.pop_front();
+                            if next.is_some() { drained += 1; }
+                            assert_eq!(actual.pop(), next);
+                        }
+                        _ => {
+                            let receipt = actual.clear();
+                            assert_eq!((receipt.retained, receipt.dropped, receipt.drained),
+                                (expected.len(), dropped, drained));
+                            assert!(!receipt.loss_saturated && !receipt.drain_saturated);
+                            expected.clear();
+                            dropped = 0;
+                            drained = 0;
+                        }
+                    }
+                    assert_eq!((actual.accounting.retained, actual.accounting.dropped, actual.accounting.drained),
+                        (expected.len(), dropped, drained));
+                    assert_eq!(actual.events.iter().filter(|slot| slot.is_some()).count(), expected.len());
+                    for (offset, event) in expected.iter().enumerate() {
+                        assert_eq!(actual.events[(actual.head + offset) % N], Some(*event));
+                    }
+                }
+            }
+        }
+        check::<0>();
+        check::<1>();
+        check::<2>();
+        check::<3>();
+    }
+
 }

@@ -40,7 +40,9 @@ fn summarize(reader: impl BufRead) -> Result<Summary, String> {
         if bytes > MAX_BYTES || result.events == MAX_EVENTS {
             return Err("input budget exceeded".into());
         }
-        let fields: Vec<_> = line.trim_end_matches(['\r', '\n']).split('\t').collect();
+        let record = line.strip_suffix('\n').unwrap_or(&line);
+        let record = record.strip_suffix('\r').unwrap_or(record);
+        let fields: Vec<_> = record.splitn(8, '\t').collect();
         let [instance, boot, build, seq, actor, incarnation, kind] = fields.as_slice() else {
             return Err("expected seven TSV fields".into());
         };
@@ -49,6 +51,9 @@ fn summarize(reader: impl BufRead) -> Result<Summary, String> {
             || !build.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || !KINDS.contains(kind) {
             return Err("invalid identity or event kind".into());
+        }
+        if ![seq, incarnation].iter().all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
+            return Err("invalid unsigned decimal".into());
         }
         let seq = seq.parse::<u64>().map_err(|_| "invalid sequence")?;
         let incarnation = incarnation.parse::<u64>().map_err(|_| "invalid incarnation")?;
@@ -119,6 +124,9 @@ mod tests {
         assert!(run(&event("s", "b", 1, 0, "unknown")).is_err());
         assert!(run(&event("s", "b", 1, 0, "send\tpayload")).is_err());
         assert!(run("").is_err());
+        assert!(run(&event("s", "b", 1, 0, "send\r")).is_ok());
+        assert!(run(&event("s", "b", 1, 0, "send\r\r")).is_err());
+        assert!(run(&event("s", "b", 1, 0, "send").replace("\t1\t", "\t+1\t")).is_err());
         assert!(run(&"x".repeat(MAX_BYTES as usize + 1)).is_err());
     }
 }

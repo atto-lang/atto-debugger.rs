@@ -52,3 +52,9 @@ Track existing work rather than create competing schedulers. These are open PR c
 | CLI | atto-cli#4 | actual single-worker flag semantics |
 
 For every target distinguish startup single-worker support, domain serialization, live transition support, deterministic replay, host helper threads, and process-wide single-OS-thread evidence. A supported target must independently execute a bounded fixture with two actors, suspension, completion, cancellation, restart, and exact cleanup assertions. Unsupported modes remain explicit; a passing host reference model cannot populate a compiler capability cell.
+
+## Executable host differential fixture
+
+`tests/worker_differential.rs` executes deterministic independent domain jobs on 1, 2, 4 and 8 Rust host workers at 1, 2, 17 and 257 domains (16 configurations). It compares sorted per-domain outcomes against an explicit oracle and four independently calculated fixed arithmetic vectors. Negative controls reject missing/duplicate domains, wrong value and duplicate cleanup receipt. The previous ownership-model carrier run 46301495097 actually passed cargo test and cargo test --release for source 05fff3d3. The new fixture uses host threads and a mutex, and its cleanup field is a synthetic receipt, not measured resource reclamation. It does not execute Atto code, establish process-wide single threading, test actor scheduling or prove guest parity. Native backend tests must replace this host oracle with independently observed actual guest effects and cleanup.
+
+2026-11-29 integration recheck: Rust #50 and #161 remain nonmergeable with no workflow runs returned for their current heads; #50 cites an older tested head. LLVM #1192 is stacked and has queued/failed workflows, Forge #419 has failed workflows. Do not treat old receipts as current evidence or bypass required integration checks.

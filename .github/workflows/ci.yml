@@ -14,6 +14,8 @@ jobs:
       - run: cargo test --release
       - run: cargo test --features sqlite-store
       - run: cargo test --release --features sqlite-store
+      - run: cargo test --all-features
+      - run: cargo test --release --all-features
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

@@ -33,3 +33,7 @@ Strict sealed AOT uses compiler-emitted probes and enable masks. A separate host
 6. Offline and read-only queries with bounded input/output; redaction at the source; no arbitrary expression evaluation or raw payload capture.
 7. Real compiler-native differential tests, independent instrumentation inspection, failure/cancellation/overload tests, and formal models with explicit assumptions.
 8. No claims of implementation, backend parity or production readiness until actual evidence exists.
+
+## Repository layout
+
+See [architecture and qualification](docs/architecture.md). The offline CLI delegates to the shared Rust library; synthetic fixtures and independent reference models live in `tests/fixtures/` and `formal/`.

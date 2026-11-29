@@ -1,0 +1,50 @@
+use atto_debugger::summarize;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+const CAPTURE: &str = include_str!("fixtures/actor-events.tsv");
+
+fn cli(arg: &str, input: &[u8]) -> std::process::Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atto-debugger"))
+        .arg(arg).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("start offline CLI");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn library_and_cli_share_fixture_semantics() {
+    let s = summarize(CAPTURE.as_bytes()).unwrap();
+    assert_eq!((s.events, s.streams, s.actors, s.sequence_gaps), (3, 2, 3, 1));
+    let out = cli("summarize", CAPTURE.as_bytes());
+    assert!(out.status.success());
+    assert_eq!(out.stdout, include_bytes!("fixtures/actor-events.expected").as_slice());
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
+fn invalid_input_produces_no_partial_summary() {
+    let invalid = format!("{CAPTURE}invalid\n");
+    assert!(summarize(invalid.as_bytes()).is_err());
+    let out = cli("summarize", invalid.as_bytes());
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(!out.stderr.is_empty());
+}
+
+#[test]
+fn unknown_command_has_distinct_exit_status() {
+    let out = cli("unknown", b"");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn sequence_boundaries_and_independent_streams() {
+    let h = "a".repeat(64);
+    let row = |boot: &str, seq: u64| format!("s\t{boot}\t{h}\t{seq}\ta\t0\tsend\n");
+    let input = row("b1", 0) + &row("b2", u64::MAX) + &row("b1", u64::MAX);
+    let s = summarize(input.as_bytes()).unwrap();
+    assert_eq!((s.streams, s.actors, s.sequence_gaps), (2, 2, 1));
+    assert!(summarize((input + &row("b1", u64::MAX)).as_bytes()).is_err());
+}

@@ -22,6 +22,7 @@ pub(crate) fn check(reader: impl BufRead) -> Result<usize, String> {
     let mut identity = None;
     let mut sequence: Option<u64> = None;
     let mut active = BTreeMap::<&str, (&str, &str)>::new();
+    let mut active_threads = BTreeSet::<&str>::new();
     let mut used_turns = BTreeSet::<(&str, &str)>::new();
     let mut completed = 0;
     for (i, line) in text.lines().enumerate() {
@@ -44,15 +45,17 @@ pub(crate) fn check(reader: impl BufRead) -> Result<usize, String> {
         match *action {
             "enter" => {
                 if active.contains_key(*space) { return Err("overlapping turns in memory space".into()); }
-                if active.values().any(|(t, _)| *t == *thread) { return Err("overlapping flat turns on one thread".into()); }
+                if active_threads.contains(*thread) { return Err("overlapping flat turns on one thread".into()); }
                 if !used_turns.insert((*space, *turn)) { return Err("reused turn identity".into()); }
                 active.insert(*space, (*thread, *turn));
+                active_threads.insert(*thread);
             }
             "exit" => {
                 if active.get(*space).copied() != Some((*thread, *turn)) {
                     return Err("unmatched exit".into());
                 }
                 active.remove(*space);
+                active_threads.remove(*thread);
                 completed += 1;
             }
             _ => return Err("invalid event action".into()),

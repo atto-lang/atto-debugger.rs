@@ -1,7 +1,7 @@
 //! Optional host-only SQLite persistence. Local application-owned database only.
 use crate::event_v1::parse_capture;
 use crate::EventSummary;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{io::BufRead, path::Path};
 
 const SCHEMA: &str = include_str!("schema.sql");
@@ -28,6 +28,14 @@ impl Store {
     /// Unknown schema versions are rejected; no automatic migration.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         Self::initialize(Connection::open(path).map_err(db)?)
+    }
+    /// Open an existing application-owned store without creating or modifying it.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, String> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(db)?;
+        conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(db)?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
+        if version != 1 { return Err("unsupported store version".into()); }
+        Ok(Self { conn })
     }
     pub fn memory() -> Result<Self, String> {
         Self::initialize(Connection::open_in_memory().map_err(db)?)

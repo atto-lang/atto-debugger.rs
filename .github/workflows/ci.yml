@@ -22,9 +22,13 @@ jobs:
       - run: node formal/virtual_clock_replay_model.mjs
       - run: node formal/timer_tie_cancel_model.mjs
       - run: node formal/event_identity_model.mjs
+      - run: python3 formal/sqlite_store_reference.py
+      - run: python3 -O formal/sqlite_store_reference.py
       - run: node formal/local_fixture_model.mjs
       - run: node formal/local_fifo_model.mjs
       - run: node formal/advisory_retirement_model.mjs
       - run: cargo run --release --example local_fixture_measure
       - run: python3 formal/store_timeline_check.py
       - run: python3 -O formal/store_timeline_check.py
+      - run: python3 formal/store_crash_check.py
+      - run: python3 -O formal/store_crash_check.py

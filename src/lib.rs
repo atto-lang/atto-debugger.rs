@@ -1,4 +1,4 @@
-//! Host-only, offline diagnostic analysis. No runtime attachment or control.
+//! Host-only diagnostic analysis and lifecycle bookkeeping. No runtime attachment.
 #![forbid(unsafe_code)]
 
 mod summary;
@@ -16,3 +16,6 @@ pub fn compare_guest(reader: impl std::io::BufRead) -> Result<(), String> {
 pub fn check_space_turns(reader: impl std::io::BufRead) -> Result<usize, String> {
     thread_trace::check(reader)
 }
+
+/// Serialized host lifecycle bookkeeping; no listener or authorization provider.
+pub mod activation;

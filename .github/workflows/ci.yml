@@ -41,3 +41,4 @@ jobs:
       - run: python3 formal/manifest_membership_reference.py
       - run: python3 -O formal/manifest_membership_reference.py
       - run: node formal/site_snapshot_pin_model.mjs
+      - run: bash formal/run_native_probe_reference.sh

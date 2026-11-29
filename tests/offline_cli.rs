@@ -65,3 +65,20 @@ fn launch_plan_reports_intent_not_listener_state() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn bare_help_and_version_do_not_request_activation() {
+    let exe = env!("CARGO_BIN_EXE_atto-debugger");
+    let bare = Command::new(exe).output().unwrap();
+    let help = Command::new(exe).arg("--help").output().unwrap();
+    assert!(bare.status.success());
+    assert!(help.status.success());
+    assert_eq!(bare.stdout, help.stdout);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("No live attachment"));
+    let version = Command::new(exe).arg("--version").output().unwrap();
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout),
+        concat!("atto-debugger ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+}

@@ -1,6 +1,6 @@
 //! Optional host-only SQLite persistence. Local application-owned database only.
 use crate::event_v1::parse_capture;
-use crate::EventSummary;
+use crate::{BuildIdentity, EventSummary};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{io::BufRead, path::Path};
 
@@ -154,12 +154,38 @@ impl Store {
     /// No claim of completeness, provenance or causality. Limit is mandatory.
     pub fn timeline(&self, instance: &str, boot: &str, actor: &str,
         incarnation: u64, after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
+        Self::timeline_on(&self.conn, instance, boot, actor, incarnation, after, limit)
+    }
+
+    /// Offline correlation only: require exact declared build identity and read
+    /// the timeline in one SQLite snapshot. No digest authentication, source
+    /// resolution, permission or completeness claim is made by this check.
+    /// Missing stream and identity mismatch are errors, never empty success.
+    pub fn timeline_for_identity(&mut self, expected: &BuildIdentity,
+        instance: &str, boot: &str, actor: &str, incarnation: u64,
+        after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
+        if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(db)?;
+        let actual: Option<BuildIdentity> = tx.query_row(
+            "SELECT b.build,b.artifact,b.static_manifest,b.probe_map FROM streams s JOIN builds b ON b.build=s.build WHERE s.instance=?1 AND s.boot=?2",
+            params![instance,boot], |r| Ok(BuildIdentity {
+                build: r.get(0)?, artifact: r.get(1)?, static_manifest: r.get(2)?, probe_map: r.get(3)?,
+            })).optional().map_err(db)?;
+        let actual = actual.ok_or("unknown declared stream identity")?;
+        if &actual != expected { return Err("declared build identity mismatch".into()); }
+        let rows = Self::timeline_on(&tx, instance, boot, actor, incarnation, after, limit)?;
+        tx.commit().map_err(db)?;
+        Ok(rows)
+    }
+
+    fn timeline_on(conn: &Connection, instance: &str, boot: &str, actor: &str,
+        incarnation: u64, after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
         if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
         let inc = incarnation.to_be_bytes();
         let cursor = after.map(u64::to_be_bytes);
         // Separate the first page from a cursor page so the latter can seek
         // on the complete actor-incarnation key and exclusive sequence.
-        let mut stmt = self.conn.prepare(if cursor.is_some() { TIMELINE_AFTER } else { TIMELINE_FIRST }).map_err(db)?;
+        let mut stmt = conn.prepare(if cursor.is_some() { TIMELINE_AFTER } else { TIMELINE_FIRST }).map_err(db)?;
         let mut rows = match cursor.as_ref() {
             Some(seq) => stmt.query(params![instance,boot,actor,&inc[..],&seq[..],limit as i64]),
             None => stmt.query(params![instance,boot,actor,&inc[..],limit as i64]),

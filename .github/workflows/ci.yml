@@ -38,3 +38,5 @@ jobs:
       - run: python3 -O formal/store_crash_check.py
       - run: python3 formal/store_retention_check.py
       - run: python3 -O formal/store_retention_check.py
+      - run: python3 formal/manifest_membership_reference.py
+      - run: python3 -O formal/manifest_membership_reference.py

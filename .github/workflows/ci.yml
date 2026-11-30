@@ -29,3 +29,4 @@ jobs:
       - run: node formal/replay_record_v0.mjs --self-test
       - run: node formal/wake_ticket_model.mjs
       - run: node formal/wake_delivery_model.mjs
+      - run: node formal/park_wake_model.mjs

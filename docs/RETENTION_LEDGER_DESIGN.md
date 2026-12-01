@@ -106,3 +106,20 @@ actual user database has been modified. This section supersedes the earlier
 design-only implementation status, not its stated evidence limitations.
 
 The directly executed SQL trigger harness is `formal/retention_ledger_sql_check.py` (blob 655a9b78b48d9fe04cbb26e0b18722c3b0f334c9), also run in optimized Python. Bound ledger rows before foreign-key and conservation scans; the cross-capture Rust negative exercises transaction rollback of a newly registered stream before an existing stream replay fails. Rust tests are not yet executed.
+
+## Abrupt process exit after migration
+
+The exact v1 schema and v2 trigger SQL were exercised on disposable databases
+under both DELETE and WAL journal modes, synchronous FULL. Six interruption
+points per mode cover new stream registration, its first event, existing
+stream watermark change, its next event, prefix deletion, and postcommit.
+The child exits immediately without connection cleanup. All precommit cases
+must restore every table byte-value snapshot; postcommit checks compare
+ledger counts, exact event ordinals and high watermarks. Every reopening
+checks integrity, foreign keys, stream ledger coverage and conservation.
+
+SQLite 3.46.1: 12 normal + 12 optimized Python cases passed. Exact executed
+script blob 1e1573df982db084a20aaeaf2c1fc508d4b8c7e8; schema and ledger blobs
+are verified by the harness itself. This tests post-migration SQL process
+interruption, not actual Rust execution, power loss or interruption of
+migration DDL. No existing database was modified.

@@ -51,3 +51,27 @@ proof workflow now checks the exact expected answer sequence. This is an
 abstract transition argument, not a proof of actual Rust/SQLite transaction
 atomicity, migration correctness, or bit-vector implementation equivalence.
 The design remains non-implementing; no existing database is changed.
+
+## Exact v1 schema migration reference
+
+The synthetic `formal/retention_migration_reference.py` exercises an explicit
+candidate migration using the actual v1 schema blob
+186432decf17d4198ac01e8ad2c9224d23e9e144. Under one immediate transaction it
+checks the version and complete schema descriptors, creates a per-stream
+ledger (instance, boot), initializes baseline counts from retained rows,
+changes user_version to 2 and verifies foreign keys. No executescript call
+occurs within the migration transaction. Reopening verifies that original
+rows, unsigned sequence BLOBs, sparse ranges and the high watermark of an
+empty stream survive. Synthetic failures after table creation, baseline
+insertion and version assignment roll back every change. Repeat migration
+and an unexpected schema are rejected. This is only a reference exercise,
+not a schema v2 release or a production migration API.
+
+Executed locally with SQLite 3.46.1, normal and optimized Python, 10 cases
+per mode (20 total); exact test blob 7d5d6e256bbbbd1f5f81d2bc7c0ba5e9b0639da8.
+The error injections exercise exception rollback, not process termination,
+power loss, competing writers, or Rust integration. Only disposable
+databases were modified. Before production migration, establish bounded
+admission, consistency of existing rows with watermarks, new-stream
+registration, validated schema v2, concrete ledger updates, and explicit
+user/operator migration policy. Hosted execution remains pending.

@@ -36,3 +36,18 @@ The large-counter fixture is deliberately constructed, not billions of real
 inserts. Tested script blob 8397075e8f816a131af017230d61519c5b7b9a92.
 No Rust implementation, actual v1 migration, concurrent connections,
 crash durability, or existing database modification is claimed.
+
+## Symbolic proof obligations
+
+`formal/retention-ledger-v1.smt2` uses QF_LIA over mathematical integers,
+with the signed SQLite count ceiling and unsigned sequence ceiling explicit.
+Locally executed against Z3 4.13.3.0 through the installed shared library:
+seven UNSAT counterexample queries (initialization, guarded append, guarded
+prune, prune bound, append bound, strict sequence fence, zero-row capacity
+boundary) and three SAT negative controls (missing deletion accounting,
+missing capacity guard, partial ledger update on rollback). Exact tested
+Git blob 9ae3b50cb1b2e6682f51e92d62474faa6e532e78. The independent symbolic
+proof workflow now checks the exact expected answer sequence. This is an
+abstract transition argument, not a proof of actual Rust/SQLite transaction
+atomicity, migration correctness, or bit-vector implementation equivalence.
+The design remains non-implementing; no existing database is changed.

@@ -14,8 +14,6 @@ jobs:
       - run: cargo test --release
       - run: cargo test --features sqlite-store
       - run: cargo test --release --features sqlite-store
-      - run: cargo test --all-features
-      - run: cargo test --release --all-features
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -28,6 +26,19 @@ jobs:
       - run: python3 -O formal/sqlite_store_reference.py
       - run: python3 formal/event_vocabulary_reference.py
       - run: python3 -O formal/event_vocabulary_reference.py
+      - run: node formal/replay_record_v0.mjs --self-test
+      - run: node formal/wake_ticket_model.mjs
+      - run: node formal/wake_delivery_model.mjs
+      - run: node formal/park_wake_model.mjs
+      - run: python3 tests/actor_trace_lifecycle_model.py
+      - run: python3 -O tests/actor_trace_lifecycle_model.py
+      - run: python3 tests/actor_trace_concurrent_model.py
+      - run: python3 -O tests/actor_trace_concurrent_model.py
+      - run: node formal/store_quota_model.mjs
+      - run: python3 formal/sqlite_writer_reference.py
+      - run: python3 -O formal/sqlite_writer_reference.py
+      - run: cargo test --all-features
+      - run: cargo test --release --all-features
       - run: node formal/local_fixture_model.mjs
       - run: node formal/local_fifo_model.mjs
       - run: node formal/advisory_retirement_model.mjs

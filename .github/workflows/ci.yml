@@ -1,0 +1,32 @@
+name: Rust foundation
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - run: cargo test --release
+      - run: cargo test --features sqlite-store
+      - run: cargo test --release --features sqlite-store
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node formal/summary_model.mjs
+      - run: node formal/activation_resources_model.mjs
+      - run: node formal/virtual_clock_replay_model.mjs
+      - run: node formal/timer_tie_cancel_model.mjs
+      - run: node formal/event_identity_model.mjs
+      - run: python3 formal/sqlite_store_reference.py
+      - run: python3 -O formal/sqlite_store_reference.py
+      - run: python3 formal/event_vocabulary_reference.py
+      - run: python3 -O formal/event_vocabulary_reference.py
+      - run: node formal/replay_record_v0.mjs --self-test
+      - run: node formal/wake_ticket_model.mjs
+      - run: node formal/wake_delivery_model.mjs
+      - run: node formal/park_wake_model.mjs

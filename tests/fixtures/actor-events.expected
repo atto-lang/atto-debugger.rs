@@ -1,0 +1,4 @@
+events=3 streams=2 actor_incarnations=3 sequence_gap_intervals=1
+restart=1
+spawn=2
+evidence=observed_only completeness=unknown provenance=unverified

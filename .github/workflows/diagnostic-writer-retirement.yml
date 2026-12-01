@@ -1,0 +1,31 @@
+name: Diagnostic writer retirement symbolic proof
+on:
+  pull_request:
+    paths:
+      - 'formal/diagnostic-writer-retirement-v1.smt2'
+      - '.github/workflows/diagnostic-writer-retirement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact-head writer retirement obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 30s z3 -smt2 formal/diagnostic-writer-retirement-v1.smt2 > "$RUNNER_TEMP/writer-proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/writer-proof"
+          cat "$RUNNER_TEMP/writer-proof"
+          echo ABSTRACT_SERIALIZED_WRITER_CREDITS_ONLY

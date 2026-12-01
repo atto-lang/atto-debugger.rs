@@ -123,3 +123,19 @@ script blob 1e1573df982db084a20aaeaf2c1fc508d4b8c7e8; schema and ledger blobs
 are verified by the harness itself. This tests post-migration SQL process
 interruption, not actual Rust execution, power loss or interruption of
 migration DDL. No existing database was modified.
+
+## Migration DDL process interruption
+
+The exact six migration SQL statements are executed individually inside
+one immediate transaction, with abrupt process exit after each statement
+and after COMMIT. Both DELETE and WAL, synchronous FULL, are exercised.
+All six precommit interruption points must restore the original v1 schema,
+version, and every original row; postcommit must expose the complete v2
+schema and correct initial ledger. Empty-stream and maximum unsigned
+watermarks remain unchanged. Integrity and foreign keys checked on reopen.
+Actual SQLite 3.46.1 local execution: 14/14 normal and 14/14 optimized
+Python cases passed. Exact harness Git blob
+0cab14d9f47f35f4ed4c559a5d34a192f8a38e68.
+This is direct SQL process-exit evidence, not the Rust adapter, arbitrary
+power-failure guarantees, or concurrent migration qualification.
+Only disposable databases were modified.

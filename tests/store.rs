@@ -72,3 +72,34 @@ fn explicit_retention_preserves_sequence_fence_and_other_streams() {
     assert_eq!(s.prune_prefix("i","b",u64::MAX,1).unwrap(),1);
     assert!(s.ingest(row("b",u64::MAX,"a",0).as_bytes()).is_err());
 }
+
+#[test]
+fn budget_is_atomic_and_cannot_be_relaxed_above_default() {
+    let mut s = Store::memory().unwrap();
+    s.ingest_with_limit(ROW.as_bytes(),2).unwrap();
+    let two = row("other",0,"a",0)+&row("b",1,"a",0);
+    assert!(s.ingest_with_limit(two.as_bytes(),2).is_err());
+    assert!(s.timeline("i","other","a",0,None,10).unwrap().is_empty());
+    assert_eq!(s.timeline("i","b","a",0,None,10).unwrap().len(),1);
+    s.ingest_with_limit(row("b",1,"a",0).as_bytes(),2).unwrap();
+    assert!(s.ingest_with_limit(row("b",2,"a",0).as_bytes(),2).is_err());
+    assert!(s.ingest_with_limit(row("b",2,"a",0).as_bytes(),1).is_err());
+    assert!(s.ingest_with_limit(row("b",2,"a",0).as_bytes(),100001).is_err());
+    assert!(s.ingest_with_limit(row("b",2,"a",0).as_bytes(),0).is_err());
+    assert!(s.timeline("i","b",&"a".repeat(129),0,None,10).is_err());
+}
+
+#[test]
+fn unified_limits_cannot_exceed_main_event_cap() {
+    let mut s = Store::memory().unwrap();
+    for limits in [
+        StoreLimits { events: 100_001, ..StoreLimits::default() },
+        StoreLimits { builds: 10_001, ..StoreLimits::default() },
+        StoreLimits { streams: 100_001, ..StoreLimits::default() },
+    ] {
+        assert!(s.ingest_with_limits(ROW.as_bytes(), limits).is_err());
+    }
+    assert!(s.prune_prefix("i", &"b".repeat(129), 0, 1).is_err());
+    s.ingest(ROW.as_bytes()).unwrap();
+    assert_eq!(s.timeline("i","b","a",0,None,10).unwrap().len(),1);
+}

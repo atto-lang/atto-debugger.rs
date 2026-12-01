@@ -1,5 +1,5 @@
 //! Optional host-only SQLite persistence. Local application-owned database only.
-use crate::event_v1::parse_capture;
+use crate::event_v1::{parse_capture, id};
 use crate::{BuildIdentity, EventSummary};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{io::BufRead, path::Path};
@@ -7,6 +7,7 @@ use std::{io::BufRead, path::Path};
 const SCHEMA: &str = include_str!("schema.sql");
 const MAX_QUERY: usize = 1000;
 const MAX_PRUNE: usize = 10_000;
+const MAX_STORED_EVENTS: usize = 100_000;
 const COUNT_BUILDS: &str = "SELECT count(*) FROM (SELECT 1 FROM builds LIMIT ?1)";
 const COUNT_STREAMS: &str = "SELECT count(*) FROM (SELECT 1 FROM streams LIMIT ?1)";
 const COUNT_EVENTS: &str = "SELECT count(*) FROM (SELECT 1 FROM events LIMIT ?1)";
@@ -21,7 +22,7 @@ pub struct StoreLimits {
 }
 impl Default for StoreLimits {
     fn default() -> Self {
-        Self { builds: 10_000, streams: 100_000, events: 1_000_000 }
+        Self { builds: 10_000, streams: 100_000, events: MAX_STORED_EVENTS as u32 }
     }
 }
 
@@ -85,14 +86,29 @@ impl Store {
         self.ingest_with_limits(reader, StoreLimits::default())
     }
 
+    /// Preserve the existing stricter event-count API and its hard upper cap.
+    pub fn ingest_with_limit(&mut self, reader: impl BufRead, max_events: usize) -> Result<EventSummary, String> {
+        if max_events == 0 || max_events > MAX_STORED_EVENTS {
+            return Err("invalid storage event limit".into());
+        }
+        self.ingest_with_limits(reader, StoreLimits { events: max_events as u32, ..StoreLimits::default() })
+    }
+
     /// Reject the complete capture if any logical row quota would be exceeded.
     /// Limits apply to this call and are not persistent configuration.
     pub fn ingest_with_limits(&mut self, reader: impl BufRead, limits: StoreLimits) -> Result<EventSummary, String> {
-        if limits.builds == 0 || limits.streams == 0 || limits.events == 0 {
+        let max = StoreLimits::default();
+        if limits.builds == 0 || limits.streams == 0 || limits.events == 0 ||
+            limits.builds > max.builds || limits.streams > max.streams || limits.events > max.events {
             return Err("invalid store row quota".into());
         }
         let (summary, records) = parse_capture(reader)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        // Preserve main's admission-before-insertion rule and writer reservation.
+        let remaining = i64::from(limits.events) - i64::try_from(records.len()).map_err(|_| "capture row count overflow")?;
+        if remaining < 0 { return Err("storage event budget exceeded".into()); }
+        let existing: i64 = tx.query_row(COUNT_EVENTS, [remaining + 1], |r| r.get(0)).map_err(db)?;
+        if existing > remaining { return Err("storage event budget exceeded".into()); }
         for e in records {
             let b = &e.identity;
             tx.execute("INSERT INTO builds VALUES (?1,?2,?3,?4) ON CONFLICT(build) DO NOTHING",
@@ -126,9 +142,9 @@ impl Store {
                 params![e.instance,e.boot,&seq[..],e.actor,&inc[..],e.kind,
                     site.as_ref().map(|s| &s[..])]).map_err(db)?;
         }
-        // Count at most limit+1 rows per table. The immediate transaction
-        // serializes competing writers, including the admission decision.
-        for (sql, limit) in [(COUNT_BUILDS, limits.builds), (COUNT_STREAMS, limits.streams), (COUNT_EVENTS, limits.events)] {
+        // Event quota was checked before insertion. Identity rows can already
+        // exist, so check those quotas after insertion in the same transaction.
+        for (sql, limit) in [(COUNT_BUILDS, limits.builds), (COUNT_STREAMS, limits.streams)] {
             let bound = i64::from(limit);
             let count: i64 = tx.query_row(sql, [bound + 1], |r| r.get(0)).map_err(db)?;
             if count > bound { return Err("store row quota exceeded".into()); }
@@ -143,6 +159,7 @@ impl Store {
     /// This is not an automatic eviction policy or a disk reclamation guarantee.
     pub fn prune_prefix(&mut self, instance: &str, boot: &str, through: u64, limit: usize) -> Result<usize, String> {
         if limit == 0 || limit > MAX_PRUNE { return Err("invalid retention limit".into()); }
+        if ![instance, boot].iter().all(|s| id(s)) { return Err("invalid retention identity".into()); }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
         let seq = through.to_be_bytes();
         let removed = tx.execute(PRUNE_PREFIX, params![instance, boot, &seq[..], limit as i64]).map_err(db)?;
@@ -165,6 +182,7 @@ impl Store {
         instance: &str, boot: &str, actor: &str, incarnation: u64,
         after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
         if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
+        if ![instance, boot, actor].iter().all(|s| id(s)) { return Err("invalid timeline identity".into()); }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(db)?;
         let actual: Option<BuildIdentity> = tx.query_row(
             "SELECT b.build,b.artifact,b.static_manifest,b.probe_map FROM streams s JOIN builds b ON b.build=s.build WHERE s.instance=?1 AND s.boot=?2",
@@ -181,6 +199,7 @@ impl Store {
     fn timeline_on(conn: &Connection, instance: &str, boot: &str, actor: &str,
         incarnation: u64, after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
         if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
+        if ![instance, boot, actor].iter().all(|s| id(s)) { return Err("invalid timeline identity".into()); }
         let inc = incarnation.to_be_bytes();
         let cursor = after.map(u64::to_be_bytes);
         // Separate the first page from a cursor page so the latter can seek

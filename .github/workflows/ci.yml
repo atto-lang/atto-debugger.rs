@@ -30,3 +30,7 @@ jobs:
       - run: node formal/wake_ticket_model.mjs
       - run: node formal/wake_delivery_model.mjs
       - run: node formal/park_wake_model.mjs
+      - run: python3 tests/actor_trace_lifecycle_model.py
+      - run: python3 -O tests/actor_trace_lifecycle_model.py
+      - run: python3 tests/actor_trace_concurrent_model.py
+      - run: python3 -O tests/actor_trace_concurrent_model.py

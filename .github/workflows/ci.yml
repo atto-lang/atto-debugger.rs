@@ -63,3 +63,5 @@ jobs:
       - run: node formal/retention_receipt_model.mjs
       - run: python3 formal/store_snapshot_check.py
       - run: python3 -O formal/store_snapshot_check.py
+      - run: python3 formal/retention_ledger_reference.py
+      - run: python3 -O formal/retention_ledger_reference.py

@@ -1,12 +1,33 @@
 //! Optional host-only SQLite persistence. Local application-owned database only.
 use crate::event_v1::{parse_capture, id};
-use crate::EventSummary;
+use crate::{BuildIdentity, EventSummary};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{io::BufRead, path::Path};
 
 const SCHEMA: &str = include_str!("schema.sql");
 const MAX_QUERY: usize = 1000;
+const MAX_PRUNE: usize = 10_000;
 const MAX_STORED_EVENTS: usize = 100_000;
+const COUNT_BUILDS: &str = "SELECT count(*) FROM (SELECT 1 FROM builds LIMIT ?1)";
+const COUNT_STREAMS: &str = "SELECT count(*) FROM (SELECT 1 FROM streams LIMIT ?1)";
+const COUNT_EVENTS: &str = "SELECT count(*) FROM (SELECT 1 FROM events LIMIT ?1)";
+const PRUNE_PREFIX: &str = "DELETE FROM events WHERE instance=?1 AND boot=?2 AND sequence IN (SELECT sequence FROM events WHERE instance=?1 AND boot=?2 AND sequence<=?3 ORDER BY sequence LIMIT ?4)";
+
+/// Provisional logical row limits, not disk byte limits. No automatic eviction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreLimits {
+    pub builds: u32,
+    pub streams: u32,
+    pub events: u32,
+}
+impl Default for StoreLimits {
+    fn default() -> Self {
+        Self { builds: 10_000, streams: 100_000, events: MAX_STORED_EVENTS as u32 }
+    }
+}
+
+const TIMELINE_FIRST: &str = "SELECT sequence,kind,site FROM events INDEXED BY events_actor WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 ORDER BY sequence LIMIT ?5";
+const TIMELINE_AFTER: &str = "SELECT sequence,kind,site FROM events INDEXED BY events_actor WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 AND sequence>?5 ORDER BY sequence LIMIT ?6";
 
 pub struct Store { conn: Connection }
 
@@ -62,24 +83,32 @@ impl Store {
     /// Parse the entire bounded capture before touching persistent state.
     /// Each stream is append-only; overlapping captures are rejected, not deduplicated.
     pub fn ingest(&mut self, reader: impl BufRead) -> Result<EventSummary, String> {
-        self.ingest_with_limit(reader, MAX_STORED_EVENTS)
+        self.ingest_with_limits(reader, StoreLimits::default())
     }
 
-    /// Optional stricter local event-count budget. This is not a disk-byte quota.
+    /// Preserve the existing stricter event-count API and its hard upper cap.
     pub fn ingest_with_limit(&mut self, reader: impl BufRead, max_events: usize) -> Result<EventSummary, String> {
         if max_events == 0 || max_events > MAX_STORED_EVENTS {
             return Err("invalid storage event limit".into());
         }
+        self.ingest_with_limits(reader, StoreLimits { events: max_events as u32, ..StoreLimits::default() })
+    }
+
+    /// Reject the complete capture if any logical row quota would be exceeded.
+    /// Limits apply to this call and are not persistent configuration.
+    pub fn ingest_with_limits(&mut self, reader: impl BufRead, limits: StoreLimits) -> Result<EventSummary, String> {
+        let max = StoreLimits::default();
+        if limits.builds == 0 || limits.streams == 0 || limits.events == 0 ||
+            limits.builds > max.builds || limits.streams > max.streams || limits.events > max.events {
+            return Err("invalid store row quota".into());
+        }
         let (summary, records) = parse_capture(reader)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-        // Hold the writer reservation from the budget check through commit.
-        // Bound counting work even for a previously oversized database.
-        let existing: i64 = tx.query_row(
-            "SELECT count(*) FROM (SELECT 1 FROM events LIMIT ?1)",
-            params![(max_events + 1) as i64], |r| r.get(0)).map_err(db)?;
-        if existing as usize > max_events || records.len() > max_events - existing as usize {
-            return Err("storage event budget exceeded".into());
-        }
+        // Preserve main's admission-before-insertion rule and writer reservation.
+        let remaining = i64::from(limits.events) - i64::try_from(records.len()).map_err(|_| "capture row count overflow")?;
+        if remaining < 0 { return Err("storage event budget exceeded".into()); }
+        let existing: i64 = tx.query_row(COUNT_EVENTS, [remaining + 1], |r| r.get(0)).map_err(db)?;
+        if existing > remaining { return Err("storage event budget exceeded".into()); }
         for e in records {
             let b = &e.identity;
             tx.execute("INSERT INTO builds VALUES (?1,?2,?3,?4) ON CONFLICT(build) DO NOTHING",
@@ -113,28 +142,73 @@ impl Store {
                 params![e.instance,e.boot,&seq[..],e.actor,&inc[..],e.kind,
                     site.as_ref().map(|s| &s[..])]).map_err(db)?;
         }
+        // Event quota was checked before insertion. Identity rows can already
+        // exist, so check those quotas after insertion in the same transaction.
+        for (sql, limit) in [(COUNT_BUILDS, limits.builds), (COUNT_STREAMS, limits.streams)] {
+            let bound = i64::from(limit);
+            let count: i64 = tx.query_row(sql, [bound + 1], |r| r.get(0)).map_err(db)?;
+            if count > bound { return Err("store row quota exceeded".into()); }
+        }
         tx.commit().map_err(db)?;
         Ok(summary)
+    }
+
+    /// Explicit, bounded local retention. Remove only the oldest event rows
+    /// in the exact selected stream through an inclusive sequence cutoff.
+    /// Build/stream identities and high-water marks are never removed here.
+    /// This is not an automatic eviction policy or a disk reclamation guarantee.
+    pub fn prune_prefix(&mut self, instance: &str, boot: &str, through: u64, limit: usize) -> Result<usize, String> {
+        if limit == 0 || limit > MAX_PRUNE { return Err("invalid retention limit".into()); }
+        if ![instance, boot].iter().all(|s| id(s)) { return Err("invalid retention identity".into()); }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let seq = through.to_be_bytes();
+        let removed = tx.execute(PRUNE_PREFIX, params![instance, boot, &seq[..], limit as i64]).map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(removed)
     }
 
     /// Exact actor-incarnation timeline, ordered by local observed sequence only.
     /// No claim of completeness, provenance or causality. Limit is mandatory.
     pub fn timeline(&self, instance: &str, boot: &str, actor: &str,
         incarnation: u64, after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
+        Self::timeline_on(&self.conn, instance, boot, actor, incarnation, after, limit)
+    }
+
+    /// Offline correlation only: require exact declared build identity and read
+    /// the timeline in one SQLite snapshot. No digest authentication, source
+    /// resolution, permission or completeness claim is made by this check.
+    /// Missing stream and identity mismatch are errors, never empty success.
+    pub fn timeline_for_identity(&mut self, expected: &BuildIdentity,
+        instance: &str, boot: &str, actor: &str, incarnation: u64,
+        after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
         if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
-        if ![instance, boot, actor].iter().all(|s| id(s)) {
-            return Err("invalid timeline identity".into());
-        }
+        if ![instance, boot, actor].iter().all(|s| id(s)) { return Err("invalid timeline identity".into()); }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(db)?;
+        let actual: Option<BuildIdentity> = tx.query_row(
+            "SELECT b.build,b.artifact,b.static_manifest,b.probe_map FROM streams s JOIN builds b ON b.build=s.build WHERE s.instance=?1 AND s.boot=?2",
+            params![instance,boot], |r| Ok(BuildIdentity {
+                build: r.get(0)?, artifact: r.get(1)?, static_manifest: r.get(2)?, probe_map: r.get(3)?,
+            })).optional().map_err(db)?;
+        let actual = actual.ok_or("unknown declared stream identity")?;
+        if &actual != expected { return Err("declared build identity mismatch".into()); }
+        let rows = Self::timeline_on(&tx, instance, boot, actor, incarnation, after, limit)?;
+        tx.commit().map_err(db)?;
+        Ok(rows)
+    }
+
+    fn timeline_on(conn: &Connection, instance: &str, boot: &str, actor: &str,
+        incarnation: u64, after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
+        if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
+        if ![instance, boot, actor].iter().all(|s| id(s)) { return Err("invalid timeline identity".into()); }
         let inc = incarnation.to_be_bytes();
-        let cursor = match after {
-            Some(n) => match n.checked_add(1) { Some(next) => next, None => return Ok(Vec::new()) },
-            None => 0,
-        }.to_be_bytes();
-        let mut stmt = self.conn.prepare(
-            "SELECT sequence,kind,site FROM events WHERE instance=?1 AND boot=?2 AND actor=?3 AND incarnation=?4 AND sequence>=?5 ORDER BY sequence LIMIT ?6"
-        ).map_err(db)?;
-        let mut rows = stmt.query(params![instance,boot,actor,&inc[..],
-            &cursor[..],limit as i64]).map_err(db)?;
+        let cursor = after.map(u64::to_be_bytes);
+        // Separate the first page from a cursor page so the latter can seek
+        // on the complete actor-incarnation key and exclusive sequence.
+        let mut stmt = conn.prepare(if cursor.is_some() { TIMELINE_AFTER } else { TIMELINE_FIRST }).map_err(db)?;
+        let mut rows = match cursor.as_ref() {
+            Some(seq) => stmt.query(params![instance,boot,actor,&inc[..],&seq[..],limit as i64]),
+            None => stmt.query(params![instance,boot,actor,&inc[..],limit as i64]),
+        }.map_err(db)?;
         let mut out = Vec::new();
         while let Some(r) = rows.next().map_err(db)? {
             let sequence = unpack(r.get(0).map_err(db)?)?;

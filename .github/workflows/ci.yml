@@ -37,3 +37,19 @@ jobs:
       - run: node formal/store_quota_model.mjs
       - run: python3 formal/sqlite_writer_reference.py
       - run: python3 -O formal/sqlite_writer_reference.py
+      - run: cargo test --all-features
+      - run: cargo test --release --all-features
+      - run: node formal/local_fixture_model.mjs
+      - run: node formal/local_fifo_model.mjs
+      - run: node formal/advisory_retirement_model.mjs
+      - run: cargo run --release --example local_fixture_measure
+      - run: python3 formal/store_timeline_check.py
+      - run: python3 -O formal/store_timeline_check.py
+      - run: python3 formal/store_crash_check.py
+      - run: python3 -O formal/store_crash_check.py
+      - run: python3 formal/store_retention_check.py
+      - run: python3 -O formal/store_retention_check.py
+      - run: python3 formal/manifest_membership_reference.py
+      - run: python3 -O formal/manifest_membership_reference.py
+      - run: node formal/site_snapshot_pin_model.mjs
+      - run: bash formal/run_native_probe_reference.sh

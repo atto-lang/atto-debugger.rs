@@ -104,3 +104,5 @@ exhaustion. This is direct SQL evidence, not executed Rust. The newly added Rust
 integration tests require hosted qualification; migration is explicit and no
 actual user database has been modified. This section supersedes the earlier
 design-only implementation status, not its stated evidence limitations.
+
+The directly executed SQL trigger harness is `formal/retention_ledger_sql_check.py` (blob 655a9b78b48d9fe04cbb26e0b18722c3b0f334c9), also run in optimized Python. Bound ledger rows before foreign-key and conservation scans; the cross-capture Rust negative exercises transaction rollback of a newly registered stream before an existing stream replay fails. Rust tests are not yet executed.

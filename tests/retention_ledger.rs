@@ -39,8 +39,9 @@ fn failed_batch_rolls_back_ledger_updates() {
     s.ingest(row("b",0).as_bytes()).unwrap();
     s.migrate_retention_ledger().unwrap();
     let before=s.retention_accounting("i","b").unwrap();
-    let batch=row("b",1)+&row("b",0);
+    let batch=row("new",0)+&row("b",0);
     assert!(s.ingest(batch.as_bytes()).is_err());
+    assert_eq!(s.retention_accounting("i","new").unwrap(),None);
     assert_eq!(s.retention_accounting("i","b").unwrap(),before);
     s.ingest(row("b",1).as_bytes()).unwrap();
     assert_eq!(s.retention_accounting("i","b").unwrap().unwrap().added,1);

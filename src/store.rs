@@ -99,6 +99,13 @@ fn verify_retention_rows(conn: &Connection, ledger: bool) -> Result<(), String> 
         let count: i64 = conn.query_row(sql, [bound+1], |r| r.get(0)).map_err(db)?;
         if count > bound { return Err("store row quota exceeded".into()); }
     }
+    if ledger {
+        let bound = i64::from(limits.streams);
+        let count: i64 = conn.query_row(
+            "SELECT count(*) FROM (SELECT 1 FROM retention_ledger LIMIT ?1)",
+            [bound+1], |r| r.get(0)).map_err(db)?;
+        if count > bound { return Err("retention ledger row quota exceeded".into()); }
+    }
     {
         let mut stmt = conn.prepare("PRAGMA foreign_key_check").map_err(db)?;
         let mut rows = stmt.query([]).map_err(db)?;

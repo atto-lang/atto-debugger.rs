@@ -26,7 +26,7 @@ pub use event_v1::{summarize_v1, BuildIdentity, EventSummary};
 #[cfg(feature = "sqlite-store")]
 mod store;
 #[cfg(feature = "sqlite-store")]
-pub use store::{RetentionReceipt, Store, StoreLimits, TimelineEvent};
+pub use store::{RetentionAccounting, RetentionReceipt, Store, StoreLimits, TimelineEvent};
 
 /// Serialized host lifecycle bookkeeping (not authorization or transport).
 pub mod activation;

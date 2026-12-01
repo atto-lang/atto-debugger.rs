@@ -75,3 +75,32 @@ databases were modified. Before production migration, establish bounded
 admission, consistency of existing rows with watermarks, new-stream
 registration, validated schema v2, concrete ledger updates, and explicit
 user/operator migration policy. Hosted execution remains pending.
+
+## Explicit Rust implementation candidate
+
+Version 1 remains the default for newly created databases. Existing v1
+databases never migrate automatically. `Store::migrate_retention_ledger()`
+explicitly migrates an already-open application-owned store under one immediate
+transaction, validates v1 schema, row quotas, foreign keys and event/watermark
+consistency, then creates v2 accounting and verifies its schema and conservation
+before commit. Version 2 is supported by writable and read-only open; v2 opens
+validate row quotas and ledger consistency. `retention_accounting` returns
+baseline, added, removed and actual retained count in one read snapshot.
+
+The candidate SQL creates one ledger row per new stream, and uses AFTER INSERT
+and AFTER DELETE triggers on event rows to account for the exact changed rows.
+Counter guard failure aborts the statement, and the Store's enclosing transaction
+rolls back on error. No direct SQL writes or older application versions are
+supported during migration or later use; stop other versions before migration.
+External mutation, INSERT OR REPLACE, direct UPDATE of events, database
+authenticity, physical disk limits and power-loss durability are not certified.
+Existing v1 databases remain unchanged unless explicitly migrated.
+
+Local SQLite 3.46.1 reference executed 17 cases each in normal and optimized
+Python, 34 total. Tested v1 schema blob 186432decf17d4198ac01e8ad2c9224d23e9e144
+and new SQL blob 03345da3ab2bfe58c70da0a4e71a103c6b2c007b. Tests cover existing/new
+streams, exact unsigned row deletion, conservation, rollback and guarded counter
+exhaustion. This is direct SQL evidence, not executed Rust. The newly added Rust
+integration tests require hosted qualification; migration is explicit and no
+actual user database has been modified. This section supersedes the earlier
+design-only implementation status, not its stated evidence limitations.

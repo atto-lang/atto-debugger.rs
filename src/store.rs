@@ -5,6 +5,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use std::{io::BufRead, path::Path};
 
 const SCHEMA: &str = include_str!("schema.sql");
+const LEDGER_SCHEMA: &str = include_str!("retention_ledger.sql");
 const MAX_QUERY: usize = 1000;
 const MAX_PRUNE: usize = 10_000;
 const MAX_STORED_EVENTS: usize = 100_000;
@@ -41,6 +42,15 @@ pub struct RetentionReceipt {
     pub stream_high_watermark: Option<u64>,
 }
 
+/// Counts since explicit migration; pre-migration deletion history is unknown.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetentionAccounting {
+    pub baseline: u64,
+    pub added: u64,
+    pub removed: u64,
+    pub retained: u64,
+}
+
 pub struct Store { conn: Connection }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -67,6 +77,12 @@ fn schema_manifest(conn: &Connection) -> Result<Vec<SchemaRow>, String> {
 fn verify_schema(conn: &Connection) -> Result<(), String> {
     let reference = Connection::open_in_memory().map_err(db)?;
     reference.execute_batch(SCHEMA).map_err(db)?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
+    match version {
+        1 => {},
+        2 => reference.execute_batch(LEDGER_SCHEMA).map_err(db)?,
+        _ => return Err("unsupported store version".into()),
+    }
     let expected = schema_manifest(&reference)?;
     if expected.len() >= 33 || schema_manifest(conn)? != expected {
         return Err("store schema descriptor mismatch".into());
@@ -74,6 +90,32 @@ fn verify_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+ 
+// Bound full-store validation to the admitted logical profile before scanning.
+fn verify_retention_rows(conn: &Connection, ledger: bool) -> Result<(), String> {
+    let limits = StoreLimits::default();
+    for (sql, limit) in [(COUNT_BUILDS, limits.builds), (COUNT_STREAMS, limits.streams), (COUNT_EVENTS, limits.events)] {
+        let bound = i64::from(limit);
+        let count: i64 = conn.query_row(sql, [bound+1], |r| r.get(0)).map_err(db)?;
+        if count > bound { return Err("store row quota exceeded".into()); }
+    }
+    {
+        let mut stmt = conn.prepare("PRAGMA foreign_key_check").map_err(db)?;
+        let mut rows = stmt.query([]).map_err(db)?;
+        if rows.next().map_err(db)?.is_some() { return Err("store foreign key mismatch".into()); }
+    }
+    let invalid: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events e JOIN streams s ON e.instance=s.instance AND e.boot=s.boot WHERE e.sequence>s.last_sequence)",
+        [], |r| r.get(0)).map_err(db)?;
+    if invalid != 0 { return Err("store watermark mismatch".into()); }
+    if ledger {
+        let invalid: i64 = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM streams s LEFT JOIN retention_ledger l ON s.instance=l.instance AND s.boot=l.boot WHERE l.instance IS NULL OR l.baseline+l.added-l.removed!=(SELECT count(*) FROM events e WHERE e.instance=s.instance AND e.boot=s.boot))",
+            [], |r| r.get(0)).map_err(db)?;
+        if invalid != 0 { return Err("retention ledger conservation mismatch".into()); }
+    }
+    Ok(())
+}
 
 impl Store {
     /// The path must identify a trusted, application-owned local database.
@@ -87,8 +129,9 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(db)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(db)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
-        if version != 1 { return Err("unsupported store version".into()); }
+        if !matches!(version, 1 | 2) { return Err("unsupported store version".into()); }
         verify_schema(&tx)?;
+        if version == 2 { verify_retention_rows(&tx, true)?; }
         tx.commit().map_err(db)?;
         Ok(Self { conn })
     }
@@ -108,12 +151,52 @@ impl Store {
                 if objects != 0 { return Err("nonempty unversioned database".into()); }
                 tx.execute_batch(SCHEMA).map_err(db)?;
             }
-            1 => {},
+            1 | 2 => {},
             _ => return Err("unsupported store version".into()),
         }
         verify_schema(&tx)?;
+        if version == 2 { verify_retention_rows(&tx, true)?; }
         tx.commit().map_err(db)?;
         Ok(Self { conn })
+    }
+
+    /// Explicitly migrate a trusted, application-owned v1 store in place.
+    /// No migration occurs on open. Stop other application versions before use.
+    /// Version, schema, row limits, foreign keys and watermark consistency must pass.
+    pub fn migrate_retention_ledger(&mut self) -> Result<(), String> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
+        if version != 1 { return Err("migration requires version 1".into()); }
+        verify_schema(&tx)?;
+        verify_retention_rows(&tx, false)?;
+        tx.execute_batch(LEDGER_SCHEMA).map_err(db)?;
+        verify_schema(&tx)?;
+        verify_retention_rows(&tx, true)?;
+        tx.commit().map_err(db)
+    }
+
+    /// Read exact declared post-migration accounting for one stream.
+    /// V1 stores reject; absent streams return None. Not historical completeness.
+    pub fn retention_accounting(&mut self, instance: &str, boot: &str)
+        -> Result<Option<RetentionAccounting>, String> {
+        if ![instance, boot].iter().all(|s| id(s)) { return Err("invalid retention identity".into()); }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(db)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
+        if version != 2 { return Err("retention accounting requires version 2".into()); }
+        let entry: Option<(i64,i64,i64,i64)> = tx.query_row(
+            "SELECT l.baseline,l.added,l.removed,(SELECT count(*) FROM events e WHERE e.instance=s.instance AND e.boot=s.boot) FROM streams s LEFT JOIN retention_ledger l ON l.instance=s.instance AND l.boot=s.boot WHERE s.instance=?1 AND s.boot=?2",
+            params![instance,boot], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db)?;
+        let result = match entry {
+            None => None,
+            Some((b,i,d,r)) => {
+                if [b,i,d,r].iter().any(|n| *n < 0) || b.checked_add(i) != r.checked_add(d) || b.checked_add(i).is_none() {
+                    return Err("retention ledger conservation mismatch".into());
+                }
+                Some(RetentionAccounting { baseline: b as u64, added: i as u64, removed: d as u64, retained: r as u64 })
+            }
+        };
+        tx.commit().map_err(db)?;
+        Ok(result)
     }
 
     /// Parse the entire bounded capture before touching persistent state.

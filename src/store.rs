@@ -1,11 +1,12 @@
 //! Optional host-only SQLite persistence. Local application-owned database only.
-use crate::event_v1::parse_capture;
+use crate::event_v1::{parse_capture, id};
 use crate::EventSummary;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{io::BufRead, path::Path};
 
 const SCHEMA: &str = include_str!("schema.sql");
 const MAX_QUERY: usize = 1000;
+const MAX_STORED_EVENTS: usize = 100_000;
 
 pub struct Store { conn: Connection }
 
@@ -61,8 +62,24 @@ impl Store {
     /// Parse the entire bounded capture before touching persistent state.
     /// Each stream is append-only; overlapping captures are rejected, not deduplicated.
     pub fn ingest(&mut self, reader: impl BufRead) -> Result<EventSummary, String> {
+        self.ingest_with_limit(reader, MAX_STORED_EVENTS)
+    }
+
+    /// Optional stricter local event-count budget. This is not a disk-byte quota.
+    pub fn ingest_with_limit(&mut self, reader: impl BufRead, max_events: usize) -> Result<EventSummary, String> {
+        if max_events == 0 || max_events > MAX_STORED_EVENTS {
+            return Err("invalid storage event limit".into());
+        }
         let (summary, records) = parse_capture(reader)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        // Hold the writer reservation from the budget check through commit.
+        // Bound counting work even for a previously oversized database.
+        let existing: i64 = tx.query_row(
+            "SELECT count(*) FROM (SELECT 1 FROM events LIMIT ?1)",
+            params![(max_events + 1) as i64], |r| r.get(0)).map_err(db)?;
+        if existing as usize > max_events || records.len() > max_events - existing as usize {
+            return Err("storage event budget exceeded".into());
+        }
         for e in records {
             let b = &e.identity;
             tx.execute("INSERT INTO builds VALUES (?1,?2,?3,?4) ON CONFLICT(build) DO NOTHING",
@@ -105,6 +122,9 @@ impl Store {
     pub fn timeline(&self, instance: &str, boot: &str, actor: &str,
         incarnation: u64, after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {
         if limit == 0 || limit > MAX_QUERY { return Err("invalid timeline limit".into()); }
+        if ![instance, boot, actor].iter().all(|s| id(s)) {
+            return Err("invalid timeline identity".into());
+        }
         let inc = incarnation.to_be_bytes();
         let cursor = match after {
             Some(n) => match n.checked_add(1) { Some(next) => next, None => return Ok(Vec::new()) },

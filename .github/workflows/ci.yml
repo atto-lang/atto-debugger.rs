@@ -34,3 +34,6 @@ jobs:
       - run: python3 -O tests/actor_trace_lifecycle_model.py
       - run: python3 tests/actor_trace_concurrent_model.py
       - run: python3 -O tests/actor_trace_concurrent_model.py
+      - run: node formal/store_quota_model.mjs
+      - run: python3 formal/sqlite_writer_reference.py
+      - run: python3 -O formal/sqlite_writer_reference.py

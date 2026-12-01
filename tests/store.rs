@@ -39,3 +39,19 @@ fn build_conflict_across_boots_and_actor_isolation() {
     assert_eq!(s.timeline("i","b","a",0,None,10).unwrap().len(),1);
     assert_eq!(s.timeline("i","b","a",1,None,10).unwrap()[0].sequence,1);
 }
+
+#[test]
+fn budget_is_atomic_and_cannot_be_relaxed_above_default() {
+    let mut s = Store::memory().unwrap();
+    s.ingest_with_limit(ROW.as_bytes(),2).unwrap();
+    let two = row("other",0,"a",0)+&row("b",1,"a",0);
+    assert!(s.ingest_with_limit(two.as_bytes(),2).is_err());
+    assert!(s.timeline("i","other","a",0,None,10).unwrap().is_empty());
+    assert_eq!(s.timeline("i","b","a",0,None,10).unwrap().len(),1);
+    s.ingest_with_limit(row("b",1,"a",0).as_bytes(),2).unwrap();
+    assert!(s.ingest_with_limit(row("b",2,"a",0).as_bytes(),2).is_err());
+    assert!(s.ingest_with_limit(row("b",2,"a",0).as_bytes(),1).is_err());
+    assert!(s.ingest_with_limit(row("b",2,"a",0).as_bytes(),100001).is_err());
+    assert!(s.ingest_with_limit(row("b",2,"a",0).as_bytes(),0).is_err());
+    assert!(s.timeline("i","b",&"a".repeat(129),0,None,10).is_err());
+}

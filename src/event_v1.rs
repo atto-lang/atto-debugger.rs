@@ -26,7 +26,7 @@ pub struct EventSummary {
     pub site_observations: usize,
 }
 
-fn id(s: &str) -> bool {
+pub(crate) fn id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 &&
         s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }

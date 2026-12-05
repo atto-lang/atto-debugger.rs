@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/diagnostic-accounting-v1.smt2'
+      - 'formal/retention-ledger-v1.smt2'
       - '.github/workflows/diagnostic-accounting-proof.yml'
   workflow_dispatch:
 permissions:
@@ -29,3 +30,10 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat unsat sat | diff - "$RUNNER_TEMP/diagnostic-proof"
           cat "$RUNNER_TEMP/diagnostic-proof"
           echo ABSTRACT_ACCOUNTING_ONLY_6_PROOFS_4_CONTROLS
+      - name: Verify abstract retention ledger obligations
+        run: |
+          set -euo pipefail
+          timeout 30s z3 -smt2 formal/retention-ledger-v1.smt2 > "$RUNNER_TEMP/ledger-proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/ledger-proof"
+          cat "$RUNNER_TEMP/ledger-proof"
+          echo ABSTRACT_LEDGER_ONLY_7_PROOFS_3_CONTROLS

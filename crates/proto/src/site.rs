@@ -173,3 +173,145 @@ mod tests {
         assert!(SiteSelector::parse("fn:Worker.*").unwrap().is_build_portable());
     }
 }
+
+/// Offline lookup only: caller must independently authenticate the executable,
+/// build identity and actual compiler-emitted table. Never use this result as
+/// authority to activate a probe or access a live process.
+pub fn resolve_recorded_site<'a>(
+    expected: &crate::wire::BuildIdentity,
+    observed: &crate::wire::BuildIdentity,
+    expected_artifact: &str,
+    observed_artifact: &str,
+    sites: &'a [SiteDecl],
+    event: &crate::wire::Event,
+) -> Result<&'a SiteDecl, &'static str> {
+    let digest = |s: &str| {
+        s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if expected != observed
+        || !digest(&expected.static_manifest_sha256)
+        || !digest(expected_artifact)
+        || expected_artifact != observed_artifact
+        || expected.compiler.is_empty()
+        || expected.instance.is_empty()
+        || expected.boot_id.is_empty()
+        || expected.profile.is_empty()
+        || expected.pid == 0
+    {
+        return Err("incompatible recorded build identity");
+    }
+    if sites.is_empty() || sites.len() > 100_000 {
+        return Err("invalid site inventory size");
+    }
+    let mut ordinals = std::collections::BTreeSet::new();
+    let mut semantic_ids = std::collections::BTreeSet::new();
+    let mut matched = None;
+    for site in sites {
+        if site.semantic_id.is_empty()
+            || site.semantic_id.len() > 512
+            || site.symbol.is_empty()
+            || site.file.is_empty()
+            || site.line == 0
+            || !ordinals.insert(site.ordinal)
+            || !semantic_ids.insert(site.semantic_id.as_str())
+        {
+            return Err("invalid or duplicate site identity");
+        }
+        if site.ordinal == event.site {
+            matched = Some(site);
+        }
+    }
+    let site = matched.ok_or("event ordinal absent from exact site inventory")?;
+    if site.kind != event.kind || site.symbol != event.symbol {
+        return Err("event disagrees with declared site");
+    }
+    Ok(site)
+}
+
+#[cfg(test)]
+mod recorded_site_tests {
+    use super::*;
+    use crate::wire::{BuildIdentity, Event};
+
+    fn build() -> BuildIdentity {
+        BuildIdentity {
+            compiler: "attoc-rs@fixture".into(),
+            static_manifest_sha256: "a".repeat(64),
+            profile: "sealed-aot".into(),
+            instance: "fixture-instance".into(),
+            boot_id: "boot-1".into(),
+            pid: 42,
+        }
+    }
+
+    fn site() -> SiteDecl {
+        SiteDecl {
+            ordinal: 1,
+            semantic_id: "s1".into(),
+            kind: SiteKind::ActorSend,
+            symbol: "Worker.send".into(),
+            file: "src/worker.atto".into(),
+            line: 7,
+            fields: vec![],
+        }
+    }
+
+    fn event() -> Event {
+        Event {
+            seq: 1,
+            unix_ms: 0,
+            patch: "fixture".into(),
+            site: 1,
+            kind: SiteKind::ActorSend,
+            symbol: "Worker.send".into(),
+            message: None,
+            level: None,
+            fields: serde_json::Map::new(),
+            ctx: serde_json::Map::new(),
+        }
+    }
+
+    #[test]
+    fn only_exact_build_and_consistent_ordinal_can_resolve() {
+        let expected = build();
+        let artifact = "b".repeat(64);
+        let sites = [site()];
+        let e = event();
+        assert_eq!(
+            resolve_recorded_site(&expected, &expected, &artifact, &artifact, &sites, &e)
+                .unwrap().semantic_id,
+            "s1"
+        );
+        for field in 0..6 {
+            let mut actual = expected.clone();
+            match field {
+                0 => actual.compiler.push('x'),
+                1 => actual.static_manifest_sha256 = "c".repeat(64),
+                2 => actual.profile.push('x'),
+                3 => actual.instance.push('x'),
+                4 => actual.boot_id.push('x'),
+                _ => actual.pid += 1,
+            }
+            assert!(resolve_recorded_site(
+                &expected, &actual, &artifact, &artifact, &sites, &e
+            ).is_err());
+        }
+        assert!(resolve_recorded_site(
+            &expected, &expected, &artifact, &"c".repeat(64), &sites, &e
+        ).is_err());
+        let mut wrong = event();
+        wrong.kind = SiteKind::ActorReceive;
+        assert!(resolve_recorded_site(
+            &expected, &expected, &artifact, &artifact, &sites, &wrong
+        ).is_err());
+        let duplicates = [site(), site()];
+        assert!(resolve_recorded_site(
+            &expected, &expected, &artifact, &artifact, &duplicates, &e
+        ).is_err());
+        let mut duplicate_id = site();
+        duplicate_id.ordinal = 2;
+        assert!(resolve_recorded_site(
+            &expected, &expected, &artifact, &artifact, &[site(), duplicate_id], &e
+        ).is_err());
+    }
+}

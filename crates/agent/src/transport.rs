@@ -81,9 +81,7 @@ pub fn serve(agent: &Arc<Agent>, ep: &Endpoint) -> io::Result<Serving> {
         }
         #[cfg(unix)]
         Endpoint::Unix(path) => {
-            // Never unlink an existing socket, regular file, or symlink implicitly.
-            let l = std::os::unix::net::UnixListener::bind(path)?;
-            restrict_socket(path)?;
+            let l = bind_unix(path)?;
             agent.enable().map_err(io::Error::other)?;
             let a = agent.clone();
             spawn("atto-debug-unix", move || {
@@ -120,6 +118,14 @@ pub fn serve(agent: &Arc<Agent>, ep: &Endpoint) -> io::Result<Serving> {
             Ok(Serving { endpoint: format!("connect:unix:{}", path.display()) })
         }
     }
+}
+
+#[cfg(unix)]
+fn bind_unix(path: &std::path::Path) -> io::Result<std::os::unix::net::UnixListener> {
+    // Never unlink an existing socket, regular file, or symlink implicitly.
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    restrict_socket(path)?;
+    Ok(listener)
 }
 
 #[cfg(unix)]
@@ -162,7 +168,7 @@ mod path_tests {
         let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
         drop(file);
         std::fs::write(&path, b"preserve").unwrap();
-        let result = std::os::unix::net::UnixListener::bind(&path);
+        let result = bind_unix(&path);
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"preserve");
         std::fs::remove_file(&path).unwrap();

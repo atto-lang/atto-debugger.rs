@@ -23,21 +23,32 @@ struct State {
     plan: Rollout,
 }
 
-pub fn random_token() -> String {
+fn token_from_entropy(mut source: impl Read) -> std::io::Result<String> {
     let mut buf = [0u8; 16];
-    let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_ok();
-    if !ok {
-        let seed = format!("{:?}{}{:p}", std::time::SystemTime::now(), std::process::id(), &buf);
-        buf[..8].copy_from_slice(&atto_debug_proto::cohort::stable_hash(seed.as_bytes(), 1).to_le_bytes());
-        buf[8..].copy_from_slice(&atto_debug_proto::cohort::stable_hash(seed.as_bytes(), 2).to_le_bytes());
+    source.read_exact(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn random_token() -> std::io::Result<String> {
+    token_from_entropy(std::fs::File::open("/dev/urandom")?)
+}
+
+#[cfg(test)]
+mod entropy_tests {
+    use super::*;
+    #[test]
+    fn token_generation_fails_closed_on_short_entropy() {
+        for n in 0..16 {
+            assert!(token_from_entropy(&[0u8; 16][..n]).is_err());
+        }
+        assert_eq!(token_from_entropy(&[0x5au8; 16][..]).unwrap(), "5a".repeat(16));
     }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn serve(fleet: Fleet, port: u16, read_only: bool, plan: Rollout, on_ready: impl FnOnce(String)) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let state = Arc::new(State { fleet: Mutex::new(fleet), events: Mutex::new((0, VecDeque::new())), token: random_token(), read_only, plan });
+    let state = Arc::new(State { fleet: Mutex::new(fleet), events: Mutex::new((0, VecDeque::new())), token: random_token().map_err(|e| format!("secure entropy unavailable: {e}"))?, read_only, plan });
     on_ready(format!("http://{addr}/#token={}", state.token));
     {
         let st = state.clone();

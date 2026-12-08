@@ -150,7 +150,11 @@ fn repl(fleet: &mut Fleet, o: &Opts) {
 
 fn launch(o: &Opts) -> Result<(), String> {
     let (prog, args) = o.program.split_first().ok_or("launch needs `-- PROGRAM [ARGS]`")?;
-    let token = o.token.clone().unwrap_or_else(web::random_token);
+    let token = match &o.token {
+        Some(t) if !t.is_empty() => t.clone(),
+        Some(_) => return Err("empty debug token".into()),
+        None => web::random_token().map_err(|e| format!("secure entropy unavailable: {e}"))?,
+    };
     let mut cmd = std::process::Command::new(prog);
     cmd.args(args).env("ATTO_DEBUG_TOKEN", &token);
     let (client, mut child) = match o.via.as_str() {

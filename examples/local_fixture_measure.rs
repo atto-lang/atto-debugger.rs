@@ -48,9 +48,18 @@ fn main() {
     });
     assert_eq!(dormant, expected);
 
+    // Measure the advisory disabled check separately from the slower record call.
+    // The hint is not an authorization or synchronization mechanism.
+    let hint = f.probe_hint();
+    let dormant_hint = run("dormant_hint_only", |_| {
+        assert!(!black_box(hint.may_record(Kind::MailboxPressure)));
+    });
+    assert_eq!(dormant_hint, expected);
+
     let g = f.start().unwrap();
     let id: SessionId = f.attach(g, Mask::ALL, TTL).unwrap();
-    let active = run("active_then_full", |i| {
+    let active = run("active_hint_then_full", |i| {
+        assert!(black_box(hint.may_record(Kind::MailboxPressure)));
         let expected = if i < N as u64 { Record::Stored } else { Record::Full };
         assert_eq!(black_box(f.record(id, event(i))), expected);
     });
@@ -65,5 +74,9 @@ fn main() {
     });
     assert_eq!(retired, expected);
     assert!(f.observations(id).is_none());
+    let retired_hint = run("disabled_again_hint_only", |_| {
+        assert!(!black_box(hint.may_record(Kind::MailboxPressure)));
+    });
+    assert_eq!(retired_hint, expected);
     println!("fixture_outcomes_equal=true retained={} dropped={} scope=synthetic_host_only", N, ITERATIONS-N as u64);
 }

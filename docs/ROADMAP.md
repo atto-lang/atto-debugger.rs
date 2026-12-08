@@ -25,3 +25,8 @@ Probe programs run in a verified interpreter (T1) or a compiled closure tier (T2
 
 ## Dynamic activation contract (P0 design, P1 integration)
 See [debugger activation](DEBUGGER_ACTIVATION.md) for the common CLI/runtime activation contract, stripped/dormant/active distinction, explicit local transport policy, and finite offline lifecycle model. No production listener or compiler integration is provided by this change.
+
+
+## Live-attach draft reconciliation
+
+The agent, ADP protocol and CLI workspace are experimental, against simulated runtimes only. Preserve the current main LocalFixture FIFO, supervisor event, loss/drain retirement receipts and advisory mask; the older competing capture module is not exposed. Keep offline event-v1, site correlation and optional artifact/SQLite features. The legacy workspace lockfile lacks the newer core optional dependencies: regenerate and independently review a unified lockfile before qualification. All preexisting main CI gates are retained and workspace tests added. No production listener, compiler parity, verified native execution or independent review claim. Remaining P0: authenticated endpoint lifecycle, bounded connection concurrency, token generation, absolute deadlines, session cleanup, host/guest identity and transport security.

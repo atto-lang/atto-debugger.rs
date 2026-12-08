@@ -1,0 +1,43 @@
+{
+  "name": "atto-debug-event-v1",
+  "encoding": "UTF-8 TSV",
+  "columns": [
+    "version",
+    "instance",
+    "boot",
+    "build_sha256",
+    "artifact_sha256",
+    "static_manifest_sha256",
+    "probe_map_sha256",
+    "sequence",
+    "actor",
+    "incarnation",
+    "kind",
+    "probe_ordinal_or_dash"
+  ],
+  "limits": {
+    "bytes": 1048576,
+    "events": 10000,
+    "id_bytes": 128
+  },
+  "digest": "64 lowercase hexadecimal ASCII characters",
+  "ordinal": "canonical unsigned decimal u64",
+  "event_kinds": [
+    "spawn",
+    "send",
+    "receive",
+    "throw",
+    "raise",
+    "panic_notice",
+    "restart",
+    "stop",
+    "cancel",
+    "mailbox_pressure",
+    "scheduler_delay"
+  ],
+  "evidence": {
+    "provenance": "unverified",
+    "completeness": "unknown",
+    "site_resolution": "unverified"
+  }
+}

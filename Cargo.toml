@@ -6,6 +6,13 @@ rust-version = "1.82"
 publish = false
 
 [dependencies]
+sha2 = { version = "0.10", optional = true }
+
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+
+[features]
+artifact-binding = ["dep:sha2"]
+sqlite-store = ["dep:rusqlite"]
 
 [workspace]
 members = [".", "crates/proto", "crates/agent", "crates/cli"]

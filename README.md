@@ -4,7 +4,7 @@
 
 Distributed actor-aware diagnostics for AttoLang. Companion to [AttoIndex](https://github.com/atto-lang/atto-index.rs) (static facts) and [AttoCoverage](https://github.com/atto-lang/atto-coverage.rs) (test evidence).
 
-**Status:** a live-attach agent, the `atto-debug` CLI (attach, launch, fleet), a local web console and an MCP server are implemented and tested against a simulated runtime (`atto-debug demo-target`). No compiler backend emits probe sites yet. See [live debugging](docs/LIVE_DEBUGGING.md).
+**Status:** a live-attach agent, the `atto-debug` CLI (attach, launch, fleet), a local web console and an MCP server are experimental candidates intended for a simulated runtime (`atto-debug demo-target`). No compiler backend emits probe sites yet. See [live debugging](docs/LIVE_DEBUGGING.md).
 
 ```bash
 cargo build --workspace
@@ -43,3 +43,8 @@ Strict sealed AOT uses compiler-emitted probes and enable masks. Runtime "insert
 ## Repository layout
 
 See [architecture and qualification](docs/architecture.md). The offline CLI delegates to the shared Rust library; synthetic fixtures and independent reference models live in `tests/fixtures/` and `formal/`.
+
+
+## Live-attach draft reconciliation
+
+The agent, ADP protocol and CLI workspace are experimental, against simulated runtimes only. Preserve the current main LocalFixture FIFO, supervisor event, loss/drain retirement receipts and advisory mask; the older competing capture module is not exposed. Keep offline event-v1, site correlation and optional artifact/SQLite features. The legacy workspace lockfile lacks the newer core optional dependencies: regenerate and independently review a unified lockfile before qualification. All preexisting main CI gates are retained and workspace tests added. No production listener, compiler parity, verified native execution or independent review claim. Remaining P0: authenticated endpoint lifecycle, bounded connection concurrency, token generation, absolute deadlines, session cleanup, host/guest identity and transport security.

@@ -81,9 +81,9 @@ pub fn serve(agent: &Arc<Agent>, ep: &Endpoint) -> io::Result<Serving> {
         }
         #[cfg(unix)]
         Endpoint::Unix(path) => {
-            let _ = std::fs::remove_file(path);
+            // Never unlink an existing socket, regular file, or symlink implicitly.
             let l = std::os::unix::net::UnixListener::bind(path)?;
-            restrict_socket(path);
+            restrict_socket(path)?;
             agent.enable().map_err(io::Error::other)?;
             let a = agent.clone();
             spawn("atto-debug-unix", move || {
@@ -123,9 +123,9 @@ pub fn serve(agent: &Arc<Agent>, ep: &Endpoint) -> io::Result<Serving> {
 }
 
 #[cfg(unix)]
-fn restrict_socket(path: &std::path::Path) {
+fn restrict_socket(path: &std::path::Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
@@ -151,4 +151,20 @@ pub fn handle_conn<R: Read, W: Write>(agent: &Arc<Agent>, r: R, w: W) {
         if write_frame(&mut w, &Envelope { id: req.id, body: reply }).is_err() || detach { break; }
     }
     agent.close_session(&mut session);
+}
+
+#[cfg(all(test, unix))]
+mod path_tests {
+    use super::*;
+    #[test]
+    fn binding_does_not_unlink_existing_regular_file() {
+        let path = std::env::temp_dir().join(format!("atto-debug-existing-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        drop(file);
+        std::fs::write(&path, b"preserve").unwrap();
+        let result = std::os::unix::net::UnixListener::bind(&path);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"preserve");
+        std::fs::remove_file(&path).unwrap();
+    }
 }

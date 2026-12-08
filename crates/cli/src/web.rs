@@ -79,22 +79,33 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut r = BufReader::new(&stream);
     let mut line = String::new();
-    r.read_line(&mut line)?;
+    if (&mut r).take(8193).read_line(&mut line)? > 8192 || !line.ends_with('\n') {
+        return respond(&stream, "431 Request Header Fields Too Large", "text/plain", b"invalid request line");
+    }
     let mut parts = line.split_whitespace();
     let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("/").to_string());
     let mut headers = HashMap::new();
+    let mut remaining = 32 * 1024u64;
     loop {
         let mut h = String::new();
-        if r.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" { break; }
-        if let Some((k, v)) = h.split_once(':') { headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string()); }
+        let n = (&mut r).take(remaining.min(8192) + 1).read_line(&mut h)?;
+        if n == 0 || n as u64 > remaining || n > 8192 || !h.ends_with('\n') { return respond(&stream, "431 Request Header Fields Too Large", "text/plain", b"invalid header budget"); }
+        remaining -= n as u64;
+        if h == "\r\n" || h == "\n" { break; }
+        let Some((k, v)) = h.split_once(':') else { return respond(&stream, "400 Bad Request", "text/plain", b"invalid header"); };
+        if headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string()).is_some() { return respond(&stream, "400 Bad Request", "text/plain", b"duplicate header"); }
         if headers.len() > 64 { return respond(&stream, "431 Request Header Fields Too Large", "text/plain", b"too many headers"); }
     }
+    if headers.contains_key("transfer-encoding") { return respond(&stream, "400 Bad Request", "text/plain", b"transfer encoding unsupported"); }
     let host = headers.get("host").map(String::as_str).unwrap_or("");
     let host_name = host.rsplit_once(':').map_or(host, |(h, _)| h);
     if !matches!(host_name, "127.0.0.1" | "localhost" | "[::1]") {
         return respond(&stream, "403 Forbidden", "text/plain", b"loopback Host required");
     }
-    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let len: usize = match headers.get("content-length") {
+        None => 0,
+        Some(v) => match v.parse() { Ok(n) => n, Err(_) => return respond(&stream, "400 Bad Request", "text/plain", b"invalid content length") },
+    };
     if len > 64 * 1024 { return respond(&stream, "413 Payload Too Large", "text/plain", b"too large"); }
     let mut body = vec![0; len];
     r.read_exact(&mut body)?;

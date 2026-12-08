@@ -1,0 +1,39 @@
+name: Diagnostic accounting symbolic proof
+on:
+  pull_request:
+    paths:
+      - 'formal/diagnostic-accounting-v1.smt2'
+      - 'formal/retention-ledger-v1.smt2'
+      - '.github/workflows/diagnostic-accounting-proof.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact-head symbolic accounting obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 30s z3 -smt2 formal/diagnostic-accounting-v1.smt2 > "$RUNNER_TEMP/diagnostic-proof"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat unsat sat | diff - "$RUNNER_TEMP/diagnostic-proof"
+          cat "$RUNNER_TEMP/diagnostic-proof"
+          echo ABSTRACT_ACCOUNTING_ONLY_6_PROOFS_4_CONTROLS
+      - name: Verify abstract retention ledger obligations
+        run: |
+          set -euo pipefail
+          timeout 30s z3 -smt2 formal/retention-ledger-v1.smt2 > "$RUNNER_TEMP/ledger-proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/ledger-proof"
+          cat "$RUNNER_TEMP/ledger-proof"
+          echo ABSTRACT_LEDGER_ONLY_7_PROOFS_3_CONTROLS

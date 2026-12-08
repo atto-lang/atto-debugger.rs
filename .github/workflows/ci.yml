@@ -9,16 +9,82 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact candidate checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD^{tree}
       - run: cargo test --workspace
       - run: cargo test --workspace --release
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo run --release -p atto-debug-agent --example probe_overhead
+      - run: cargo test
+      - run: cargo test --release
+      - run: cargo test --features sqlite-store
+      - run: cargo test --release --features sqlite-store
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: node formal/summary_model.mjs
       - run: node formal/activation_resources_model.mjs
-      - run: node formal/local_fixture_model.mjs
-      - run: cargo run --release --example local_fixture_measure
       - run: node formal/virtual_clock_replay_model.mjs
+      - run: node formal/timer_tie_cancel_model.mjs
+      - run: node formal/event_identity_model.mjs
+      - run: python3 formal/sqlite_store_reference.py
+      - run: python3 -O formal/sqlite_store_reference.py
+      - run: python3 formal/event_vocabulary_reference.py
+      - run: python3 -O formal/event_vocabulary_reference.py
+      - run: node formal/replay_record_v0.mjs --self-test
+      - run: node formal/wake_ticket_model.mjs
+      - run: node formal/wake_delivery_model.mjs
+      - run: node formal/park_wake_model.mjs
+      - run: python3 tests/actor_trace_lifecycle_model.py
+      - run: python3 -O tests/actor_trace_lifecycle_model.py
+      - run: python3 tests/actor_trace_concurrent_model.py
+      - run: python3 -O tests/actor_trace_concurrent_model.py
+      - run: node formal/store_quota_model.mjs
+      - run: python3 formal/sqlite_writer_reference.py
+      - run: python3 -O formal/sqlite_writer_reference.py
+      - run: cargo test --all-features
+      - run: cargo test --release --all-features
+      - run: node formal/local_fixture_model.mjs
+      - run: node formal/local_fifo_model.mjs
+      - run: node formal/advisory_retirement_model.mjs
+      - run: cargo run --release --example local_fixture_measure
+      - run: python3 formal/store_timeline_check.py
+      - run: python3 -O formal/store_timeline_check.py
+      - run: python3 formal/store_crash_check.py
+      - run: python3 -O formal/store_crash_check.py
+      - run: python3 formal/store_retention_check.py
+      - run: python3 -O formal/store_retention_check.py
+      - run: python3 formal/manifest_membership_reference.py
+      - run: python3 -O formal/manifest_membership_reference.py
+      - run: node formal/site_snapshot_pin_model.mjs
+      - run: bash formal/run_native_probe_reference.sh
+      - run: python3 formal/store_admission_check.py
+      - run: python3 -O formal/store_admission_check.py
+      - run: node formal/retention_admission_model.mjs
+      - run: python3 formal/store_quota_preflight.py
+      - run: python3 -O formal/store_quota_preflight.py
+      - run: python3 formal/retention_receipt_check.py
+      - run: python3 -O formal/retention_receipt_check.py
+      - run: node formal/retention_receipt_model.mjs
+      - run: python3 formal/store_snapshot_check.py
+      - run: python3 -O formal/store_snapshot_check.py
+      - run: python3 formal/retention_ledger_reference.py
+      - run: python3 -O formal/retention_ledger_reference.py
+      - run: python3 formal/retention_migration_reference.py
+      - run: python3 -O formal/retention_migration_reference.py
+      - run: python3 formal/retention_ledger_sql_check.py
+      - run: python3 -O formal/retention_ledger_sql_check.py
+      - run: python3 formal/retention_ledger_crash_check.py
+      - run: python3 -O formal/retention_ledger_crash_check.py
+      - run: python3 formal/retention_migration_crash_check.py
+      - run: python3 -O formal/retention_migration_crash_check.py

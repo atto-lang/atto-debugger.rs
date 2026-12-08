@@ -266,11 +266,17 @@ pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()>
 /// Returns `Ok(None)` on clean EOF before a frame starts.
 pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> io::Result<Option<T>> {
     let mut len = [0u8; 4];
-    match r.read_exact(&mut len) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
+    // Only EOF before the first header byte is a clean disconnect.
+    // A truncated length prefix is a malformed frame, never clean EOF.
+    loop {
+        match r.read(&mut len[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
     }
+    r.read_exact(&mut len[1..])?;
     let n = u32::from_be_bytes(len) as usize;
     if n > MAX_FRAME { return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large")); }
     let mut body = vec![0u8; n];
@@ -293,6 +299,18 @@ mod tests {
         huge.extend([0u8; 8]);
         assert!(read_frame::<_, Envelope<Request>>(&mut huge.as_slice()).is_err());
         assert!(read_frame::<_, Envelope<Request>>(&mut [].as_slice()).unwrap().is_none());
+    }
+    #[test]
+    fn every_nonempty_truncated_frame_is_an_error() {
+        let mut buf = Vec::new();
+        let req = Envelope { id: 7, body: Request::Ping };
+        write_frame(&mut buf, &req).unwrap();
+        assert!(read_frame::<_, Envelope<Request>>(&mut &buf[..0]).unwrap().is_none());
+        for n in 1..buf.len() {
+            assert_eq!(read_frame::<_, Envelope<Request>>(&mut &buf[..n]).unwrap_err().kind(),
+                       io::ErrorKind::UnexpectedEof, "prefix {n}");
+        }
+        assert_eq!(read_frame::<_, Envelope<Request>>(&mut buf.as_slice()).unwrap().unwrap().id, 7);
     }
     #[test]
     fn patch_bounds() {

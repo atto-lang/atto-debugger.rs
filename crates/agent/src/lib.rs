@@ -372,7 +372,7 @@ impl Agent {
         if let Request::Hello { version, client: _, token, session_secs } = req {
             if version != ADP_VERSION { return err(format!("protocol version {version} unsupported (agent speaks {ADP_VERSION})")); }
             if let Some(expected) = self.token() {
-                if !token.as_deref().is_some_and(|t| ct_eq(t, expected)) { return err("authentication failed".into()); }
+                if expected.is_empty() || !token.as_deref().is_some_and(|t| ct_eq(t, expected)) { return err("authentication failed".into()); }
             }
             let secs = if session_secs == 0 { 120 } else { session_secs };
             return match self.open_session(Duration::from_secs(secs)) {

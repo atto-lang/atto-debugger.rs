@@ -1,6 +1,6 @@
 //! Offline diagnostic event summary. No network, guest control, or payload capture.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_EVENTS: usize = 10_000;

@@ -17,10 +17,16 @@ Canary observation: use approved pseudonymous request cohorts, tenant isolation,
 ## P4 formal methods
 Model stream identity, actor reincarnation, observation loss, noninterference, diagnostic expiry, authorization separation and bounded buffering. Check safety and conditional liveness under explicit scheduler/network assumptions. Mutation tests must detect stale incarnation joins, false completeness, unauthorized observations and loss misclassification. A finite model is not a proof of compiler lowering or arbitrary execution.
 
-## P5 optional host-side JIT
-Consider optimization of bounded analysis over exported events in a separate host process only, after measuring interpreter or AOT query performance. Sealed guest AOT remains independent. No runtime guest code injection or remote expression execution.
+## P5 JIT tiers
+Probe programs run in a verified interpreter (T1) or a compiled closure tier (T2, the runtime `jit` switch), which needs no executable-memory patching. A machine-code tier for hybrid profiles can implement the same interface. Sealed guest AOT is unchanged: no guest code injection and no remote guest expression execution.
 
-No production attachment, web/MCP server, formal proof, compiler hooks, or backend parity is implemented by the initial offline prototype.
+## Live attach (implemented against a simulated runtime)
+[Live debugging](LIVE_DEBUGGING.md) adds the ADP protocol, the embeddable agent, the `atto-debug` CLI with fleet rollout and canaries, a local web console and an MCP server. Next: compiler-emitted site tables and guards in attoc (Java/LLVM), then per-backend differential tests; T3 precompiled patch modules; a formal model of the patch/lease lifecycle. Formal proof, compiler hooks and backend parity remain unimplemented.
 
 ## Dynamic activation contract (P0 design, P1 integration)
 See [debugger activation](DEBUGGER_ACTIVATION.md) for the common CLI/runtime activation contract, stripped/dormant/active distinction, explicit local transport policy, and finite offline lifecycle model. No production listener or compiler integration is provided by this change.
+
+
+## Live-attach draft reconciliation
+
+The agent, ADP protocol and CLI workspace are experimental, against simulated runtimes only. Preserve the current main LocalFixture FIFO, supervisor event, loss/drain retirement receipts and advisory mask; the older competing capture module is not exposed. Keep offline event-v1, site correlation and optional artifact/SQLite features. The legacy workspace lockfile lacks the newer core optional dependencies: regenerate and independently review a unified lockfile before qualification. All preexisting main CI gates are retained and workspace tests added. No production listener, compiler parity, verified native execution or independent review claim. Remaining P0: authenticated endpoint lifecycle, bounded connection concurrency, token generation, absolute deadlines, session cleanup, host/guest identity and transport security.

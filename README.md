@@ -4,7 +4,13 @@
 
 Distributed actor-aware diagnostics for AttoLang. Companion to [AttoIndex](https://github.com/atto-lang/atto-index.rs) (static facts) and [AttoCoverage](https://github.com/atto-lang/atto-coverage.rs) (test evidence).
 
-**Status: initial design; no production runtime attachment or compiler integration yet.**
+**Status:** a live-attach agent, the `atto-debug` CLI (attach, launch, fleet), a local web console and an MCP server are experimental candidates intended for a simulated runtime (`atto-debug demo-target`). No compiler backend emits probe sites yet. See [live debugging](docs/LIVE_DEBUGGING.md).
+
+```bash
+cargo build --workspace
+target/debug/atto-debug demo-target --listen tcp:127.0.0.1:7420 &
+target/debug/atto-debug attach tcp:127.0.0.1:7420     # then: sites, trace, log, boundaries on, jit on, follow
+```
 
 ## Goals
 
@@ -21,7 +27,7 @@ CLI / local web / MCP → shared host query core → diagnostic event store → 
 
 A future opt-in runtime integration exports bounded, typed events through authenticated diagnostic infrastructure. No default listener, discovery by network scanning, implicit attach, or unauthenticated fallback. Prefer existing managed telemetry infrastructure for transport. Production is read-only by default; operator-approved changes to predefined diagnostic settings are distinct from query access. MCP and web are not remote execution surfaces.
 
-Strict sealed AOT uses compiler-emitted probes and enable masks. A separate host-side optional JIT may optimize analytics over already exported events; it does not generate code inside a running guest. Debug-off builds must have no debugger linkage/probe storage, and enabled-but-inactive overhead must be measured. No blanket process zero-GC claim for managed hosts.
+Strict sealed AOT uses compiler-emitted probes and enable masks. Runtime "inserted code" means verified, read-only probe programs (predicates and log templates over declared site fields). The agent parses and checks them, runs them in a bytecode interpreter, and can switch them to a compiled closure tier with the `jit` switch. They are not guest code and cannot change guest state. Behavior changes are reserved for signed, precompiled patch modules (design only). See the [tiers](docs/LIVE_DEBUGGING.md#inserting-code-without-breaking-sealed-aot). Debug-off builds must have no debugger linkage/probe storage, and enabled-but-inactive overhead must be measured. No blanket process zero-GC claim for managed hosts.
 
 ## Acceptance gates (proposed)
 
@@ -37,3 +43,8 @@ Strict sealed AOT uses compiler-emitted probes and enable masks. A separate host
 ## Repository layout
 
 See [architecture and qualification](docs/architecture.md). The offline CLI delegates to the shared Rust library; synthetic fixtures and independent reference models live in `tests/fixtures/` and `formal/`.
+
+
+## Live-attach draft reconciliation
+
+The agent, ADP protocol and CLI workspace are experimental, against simulated runtimes only. Preserve the current main LocalFixture FIFO, supervisor event, loss/drain retirement receipts and advisory mask; the older competing capture module is not exposed. Keep offline event-v1, site correlation and optional artifact/SQLite features. The legacy workspace lockfile lacks the newer core optional dependencies: regenerate and independently review a unified lockfile before qualification. All preexisting main CI gates are retained and workspace tests added. No production listener, compiler parity, verified native execution or independent review claim. Remaining P0: authenticated endpoint lifecycle, bounded connection concurrency, token generation, absolute deadlines, session cleanup, host/guest identity and transport security.

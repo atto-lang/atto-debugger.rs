@@ -1,0 +1,161 @@
+//! `atto-debug mcp`: Model Context Protocol server over stdio (newline-delimited
+//! JSON-RPC 2.0). Read-only tools are always available; tools that change a
+//! running process (patches, JIT switch) exist only with `--allow-mutation`,
+//! and even then can only apply verified, bounded, expiring probe patches.
+
+use crate::commands;
+use crate::fleet::{Fleet, Rollout};
+use crate::ops;
+use atto_debug_proto::{Action, Cohort, OnDetach, PatchSpec, Request, SiteSelector};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::time::Duration;
+
+pub struct Server {
+    fleet: Fleet,
+    allow_mutation: bool,
+    cursors: HashMap<String, u64>,
+}
+
+fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
+    json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": required}})
+}
+
+impl Server {
+    pub fn new(fleet: Fleet, allow_mutation: bool) -> Self { Self { fleet, allow_mutation, cursors: HashMap::new() } }
+
+    fn tools(&self) -> Vec<Value> {
+        let mut t = vec![
+            tool("debug_info", "Build identity, profile, JIT state, armed sites and dropped-event counts for every attached instance.", json!({}), &[]),
+            tool("debug_sites", "List compiler-emitted probe sites and their readable fields. Selector: #N, id:SEMANTIC, fn:GLOB, kind:actor.send, file:GLOB.", json!({"selector": {"type": "string"}}), &[]),
+            tool("debug_patches", "List active runtime patches with evaluation/match/emit/cohort/rate counters per instance.", json!({}), &[]),
+            tool("debug_events", "Fetch new trace/log events from all instances since the previous call.", json!({"wait_ms": {"type": "integer", "description": "long-poll up to this many ms (max 5000)"}}), &[]),
+            tool("debug_tree", "Actors grouped by supervisor, with incarnation, restarts and last exit reason.", json!({}), &[]),
+            tool("debug_boundaries", "Supervisor/actor boundary report: cross-supervisor message edges, restart counts, restart storms and escalations.", json!({}), &[]),
+        ];
+        if self.allow_mutation {
+            let common = json!({
+                "sites": {"type": "array", "items": {"type": "string"}, "description": "site selectors"},
+                "where": {"type": "string", "description": "verified predicate over site fields and ctx.user/tenant/actor/supervisor/tag.K, e.g. attempt >= 2 && ctx.tenant == \"acme\""},
+                "cohort": {"type": "string", "description": "canary cohort: all | pct:5 | users:a,b | tenants:acme | actor:T | sup:/path | tag:k=v (join with +)"},
+                "ttl_secs": {"type": "integer"},
+                "stages": {"type": "array", "items": {"type": "integer"}, "description": "instance rollout percentages, e.g. [10, 50, 100]"},
+                "hold_secs": {"type": "integer", "description": "health hold between stages"},
+                "keep_after_detach": {"type": "boolean"}
+            });
+            let mut log_props = common.clone();
+            log_props["template"] = json!({"type": "string", "description": "log line with {field} / {ctx.user} holes"});
+            log_props["level"] = json!({"type": "string"});
+            t.push(tool("debug_trace", "Insert a tracepoint: emit events with declared fields at the selected sites (bounded, expiring, canary-able).", common, &["sites"]));
+            t.push(tool("debug_log", "Add a log statement at runtime at the selected sites.", log_props, &["sites", "template"]));
+            t.push(tool("debug_boundaries_on", "Arm supervisor/actor boundary monitoring on every instance.", json!({"ttl_secs": {"type": "integer"}}), &[]));
+            t.push(tool("debug_remove", "Remove a patch by id (or all patches when omitted).", json!({"patch_id": {"type": "string"}}), &[]));
+            t.push(tool("debug_jit", "Flip the compiled probe tier. threshold 0 promotes every patch immediately.", json!({"enabled": {"type": "boolean"}, "threshold": {"type": "integer"}}), &["enabled"]));
+        }
+        t
+    }
+
+    fn patch(args: &Value, action: Action) -> Result<(PatchSpec, Rollout), String> {
+        let sites = args["sites"].as_array().ok_or("sites must be an array of selectors")?
+            .iter().map(|s| s.as_str().ok_or("selector must be a string".to_string()).and_then(SiteSelector::parse)).collect::<Result<Vec<_>, _>>()?;
+        let mut p = PatchSpec::new(sites, action);
+        p.when = args["where"].as_str().map(Into::into);
+        if let Some(c) = args["cohort"].as_str() { p.cohort = Cohort::parse(c)?; }
+        if let Some(t) = args["ttl_secs"].as_u64() { p.ttl_secs = t; }
+        if args["keep_after_detach"].as_bool() == Some(true) { p.on_detach = OnDetach::Keep; }
+        p.validate()?;
+        let mut plan = Rollout::default();
+        if let Some(st) = args["stages"].as_array() { plan.stages = st.iter().filter_map(Value::as_u64).map(|x| x as u32).collect(); }
+        if let Some(h) = args["hold_secs"].as_u64() { plan.hold = Duration::from_secs(h.min(600)); }
+        Ok((p, plan))
+    }
+
+    fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        let mutating = matches!(name, "debug_trace" | "debug_log" | "debug_boundaries_on" | "debug_remove" | "debug_jit");
+        if mutating && !self.allow_mutation { return Err("mutating tools are disabled (start with --allow-mutation)".into()); }
+        let mut sink = |_l: String| {};
+        let (req, plan) = match name {
+            "debug_info" => (Request::Info, Rollout::default()),
+            "debug_sites" => (Request::Sites { filter: args["selector"].as_str().map(SiteSelector::parse).transpose()?, limit: 500 }, Rollout::default()),
+            "debug_patches" => (Request::Patches, Rollout::default()),
+            "debug_tree" => (Request::Tree, Rollout::default()),
+            "debug_boundaries" => (Request::Boundaries, Rollout::default()),
+            "debug_events" => {
+                let wait = args["wait_ms"].as_u64().unwrap_or(0).min(5000);
+                let evs = self.fleet.poll(&mut self.cursors, wait);
+                return Ok(json!({"events": evs.into_iter().map(|(i, e)| json!({"instance": i, "event": e})).collect::<Vec<_>>()}));
+            }
+            "debug_trace" => { let (p, plan) = Self::patch(args, Action::Trace)?; (Request::Apply { patch: p }, plan) }
+            "debug_log" => {
+                let template = args["template"].as_str().ok_or("template required")?.to_string();
+                let level = args["level"].as_str().unwrap_or("info").to_string();
+                let (p, plan) = Self::patch(args, Action::Log { template, level })?;
+                (Request::Apply { patch: p }, plan)
+            }
+            "debug_boundaries_on" => {
+                let mut p = commands::boundary_patch();
+                if let Some(t) = args["ttl_secs"].as_u64() { p.ttl_secs = t; }
+                (Request::Apply { patch: p }, Rollout::default())
+            }
+            "debug_remove" => (Request::Remove { patch_id: args["patch_id"].as_str().map(Into::into) }, Rollout::default()),
+            "debug_jit" => (Request::SetJit { enabled: args["enabled"].as_bool().ok_or("enabled required")?, threshold: args["threshold"].as_u64() }, Rollout::default()),
+            other => return Err(format!("unknown tool {other}")),
+        };
+        Ok(ops::exec_json(&mut self.fleet, req, &plan, &mut sink))
+    }
+
+    pub fn handle(&mut self, msg: &Value) -> Option<Value> {
+        let id = msg.get("id").cloned();
+        let method = msg["method"].as_str().unwrap_or("");
+        let result = match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "atto-debug", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": "Live debugger for Atto runtimes. Start with debug_info and debug_sites; probe expressions can only read declared site fields and request context."
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": self.tools()})),
+            "tools/call" => {
+                let name = msg["params"]["name"].as_str().unwrap_or("");
+                let args = msg["params"].get("arguments").cloned().unwrap_or(json!({}));
+                Ok(match self.call(name, &args) {
+                    Ok(v) => {
+                        // A rolled-back or refused rollout is a failed tool call even though the server worked.
+                        let failed = v.get("error").is_some() || v["rolled_back"].as_bool() == Some(true)
+                            || v["instances"].as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|i| i["ok"].as_bool() == Some(false)));
+                        json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap()}], "structuredContent": v, "isError": failed})
+                    }
+                    Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+                })
+            }
+            m if m.starts_with("notifications/") => return None,
+            m => Err(json!({"code": -32601, "message": format!("method not found: {m}")})),
+        };
+        let id = id?;
+        Some(match result {
+            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+            Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
+        })
+    }
+
+    pub fn serve<R: BufRead + Send + 'static>(mut self, input: R, mut out: impl Write) {
+        // Heartbeats need the fleet between calls; lend it to the line loop and back.
+        let mut fleet = std::mem::replace(&mut self.fleet, Fleet { members: Vec::new() });
+        fleet.lines_with_heartbeat(input, |f, line| {
+            if line.trim().is_empty() { return true; }
+            std::mem::swap(&mut self.fleet, f);
+            let reply = match serde_json::from_str::<Value>(&line) {
+                Ok(msg) => self.handle(&msg),
+                Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}})),
+            };
+            std::mem::swap(&mut self.fleet, f);
+            if let Some(r) = reply {
+                let _ = writeln!(out, "{r}");
+                let _ = out.flush();
+            }
+            true
+        });
+    }
+}

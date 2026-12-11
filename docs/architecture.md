@@ -27,3 +27,8 @@ The Rust differential integration test exhausts the same finite domain against t
 The additive [event v1 admission profile](EVENT_V1.md) lives in `src/event_v1.rs` and `schema/event-v1.json`. No actual companion-site join is implemented.
 
 The optional host-only SQLite persistence layer is described in [STORE.md](STORE.md). The default core remains dependency-free.
+
+
+## Live-attach draft reconciliation
+
+The agent, ADP protocol and CLI workspace are experimental, against simulated runtimes only. Preserve the current main LocalFixture FIFO, supervisor event, loss/drain retirement receipts and advisory mask; the older competing capture module is not exposed. Keep offline event-v1, site correlation and optional artifact/SQLite features. The legacy workspace lockfile lacks the newer core optional dependencies: regenerate and independently review a unified lockfile before qualification. All preexisting main CI gates are retained and workspace tests added. No production listener, compiler parity, verified native execution or independent review claim. Remaining P0: authenticated endpoint lifecycle, bounded connection concurrency, token generation, absolute deadlines, session cleanup, host/guest identity and transport security.

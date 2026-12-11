@@ -9,7 +9,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact candidate checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD^{tree}
+      - run: cargo test --workspace
+      - run: cargo test --workspace --release
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo run --release -p atto-debug-agent --example probe_overhead
       - run: cargo test
       - run: cargo test --release
       - run: cargo test --features sqlite-store
@@ -18,6 +33,7 @@ jobs:
         with:
           node-version: '22'
       - run: node formal/summary_model.mjs
+      - run: node formal/adp_frame_prefix_model.mjs
       - run: node formal/activation_resources_model.mjs
       - run: node formal/virtual_clock_replay_model.mjs
       - run: node formal/timer_tie_cancel_model.mjs

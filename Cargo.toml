@@ -13,3 +13,7 @@ rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 [features]
 artifact-binding = ["dep:sha2"]
 sqlite-store = ["dep:rusqlite"]
+
+[workspace]
+members = [".", "crates/proto", "crates/agent", "crates/cli"]
+resolver = "2"

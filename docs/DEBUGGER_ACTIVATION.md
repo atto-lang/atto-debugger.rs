@@ -66,3 +66,8 @@ Foundation at 11ac84f59bff6e0d549953f2ef7d4b381cf5be3e is preserved, including e
 
 ## Optional offline store integration
 Foundation d75c563d5db7c6d0276a87d8d9a0ff37cbb6f438 adds the optional SQLite persistence profile, separate from the synthetic runtime fixture. Both default and feature-enabled debug/release CI commands are preserved. Offline persistence is host-only and does not establish guest AOT or allocation behavior. See docs/STORE.md for the timeline seek and SQL-layer evidence.
+
+
+## Live-attach draft reconciliation
+
+The agent, ADP protocol and CLI workspace are experimental, against simulated runtimes only. Preserve the current main LocalFixture FIFO, supervisor event, loss/drain retirement receipts and advisory mask; the older competing capture module is not exposed. Keep offline event-v1, site correlation and optional artifact/SQLite features. The legacy workspace lockfile lacks the newer core optional dependencies: regenerate and independently review a unified lockfile before qualification. All preexisting main CI gates are retained and workspace tests added. No production listener, compiler parity, verified native execution or independent review claim. Remaining P0: authenticated endpoint lifecycle, bounded connection concurrency, token generation, absolute deadlines, session cleanup, host/guest identity and transport security.

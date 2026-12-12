@@ -54,3 +54,16 @@ The runner checks clean local Git heads, uses local Cargo path dependencies in a
 ## Native diagnostic gate reference
 
 `bash formal/run_native_probe_reference.sh` compiles the standalone C reference with GCC and Clang at O0/O2, with stripped and dynamically enabled profiles. On the exact locally executed source Git blob `9c6bad5c2bc3642040d1f9e588e7040de849859f`, GCC 14.2 and Clang 17 produced 8/8 successful baseline configurations; all 12 intentionally defective builds failed the expected checks. Dynamic runs preserve a scalar result of 32896, 257 turns, 16 synthetic cleanup receipts, retain 8 events and count 249 drops; disabled phases do not increase sampling or loss counters. Four stripped binaries had no `diagnostic_state` or `diagnostic_probe` symbols in `nm` output. This is a single-thread synthetic C reference with no guest actors, actual resource reclamation, clock/allocation measurements, compiler-generated probes or full binary absence proof. The CI runner has been authored; its hosted execution is pending. Require actual Atto compiler-produced artifacts and target-specific evidence before assigning any backend support.
+
+## Shared hook ABI (atto.tool-hooks.v1)
+
+The compiler side of this tool now follows one cross-backend contract: [atto-common-source `docs/TOOL_HOOKS_V1.md`](https://github.com/atto-lang/atto-common-source/blob/main/docs/TOOL_HOOKS_V1.md), with its machine-readable form `contracts/v1/tool-hooks-v1.json` (merged in atto-common-source #319 and #323). The contract fixes:
+
+- **Site identity:** the compiler-issued checked-body keys are canonical: function `<qname>/<arity>`, statement `<fn>/site/<n>`, guard `<fn>/g<n>`. Hooks with no static entity use the synthetic `<fn>/coverage/<n>`. The hashed `function_id` and `probe_id` are derived from these keys.
+- **Hooks this tool requires:** see the catalogue's `required_for` column. A backend claims L2 for this tool only if every required hook is `supported` in its `attoc --instrument-capabilities` manifest.
+- **Lowering modes:** `aot`, `aot_dormant` (runtime enable mask) and `jit`, with identical keys and semantics in every mode. Sealed AOT never needs a JIT.
+- **Invariants I1–I8:** byte-identical erasure when off, no semantic change, a clock-free and allocation-free disabled path, bounded drop-and-count storage, no new identities at run time, and fail closed.
+
+This repository's payload format, documented above, stays this tool's own. The contract decides only which hooks exist, how their sites are named, and how a compiler lowers them. `tools/atto-hooks-conform` in atto-common-source checks a backend's manifest and maps (L1/L2). L3 needs executed corpus receipts.
+
+Backend status as of 2026-12-11: atto-source.rs declares this tool `L0` (unsupported). No backend has claimed it yet.

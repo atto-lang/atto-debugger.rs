@@ -7,13 +7,13 @@ binary: the debugger arms probe sites the compiler already emitted. It never
 patches machine code or sends guest code.
 
 ```
- atto-debug attach | launch | web | mcp          (crates/cli)
+ atto-debug attach | launch | web | mcp          (cli)
         │  command language (commands.rs) ─ one meaning on every surface
         │  Fleet: parallel fan-out, staged rollout, rollback, merged events
         ▼
    ADP frames (4-byte length + JSON)   over TCP · Unix socket · stdio · reverse-connect
         ▼
- atto-debug-agent (crates/agent), embedded in the runtime
+ atto-debug-agent (agent), embedded in the runtime
    probe table: one AtomicU8 per site ── compiler guard: if armed(S) { fire(S, ctx, fields) }
    patches: selector → verified predicate → cohort → sample → rate/budget → action
    tiers: bytecode interpreter ⇄ compiled closure tier   (the `jit` switch)
@@ -25,9 +25,9 @@ patches machine code or sends guest code.
 
 | Crate | Role |
 | --- | --- |
-| `crates/proto` (`atto-debug-proto`) | ADP wire types and framing, probe-site schema and selectors, the probe-program language (parser, type checker, bytecode verifier, interpreter, compiled tier), log templates, canary cohorts with a pinned stable hash |
-| `crates/agent` (`atto-debug-agent`) | Embeddable agent: probe table, patch engine, JIT switch, transports, sessions, boundary monitor, the `probe!` guard macro |
-| `crates/cli` (`atto-debug` binary) | `attach`, `launch`, `web`, `mcp`, `demo-target`; fleet rollout and rollback |
+| `proto` (`atto-debug-proto`) | ADP wire types and framing, probe-site schema and selectors, the probe-program language (parser, type checker, bytecode verifier, interpreter, compiled tier), log templates, canary cohorts with a pinned stable hash |
+| `agent` (`atto-debug-agent`) | Embeddable agent: probe table, patch engine, JIT switch, transports, sessions, boundary monitor, the `probe!` guard macro |
+| `cli` (`atto-debug` binary) | `attach`, `launch`, `web`, `mcp`, `demo-target`; fleet rollout and rollback |
 | root (`atto-debugger`) | Existing offline analysis and `activation::Controller`, which the agent now uses for session lifecycle |
 
 ## Runtime integration (compiler contract)

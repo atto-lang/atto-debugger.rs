@@ -15,5 +15,9 @@ artifact-binding = ["dep:sha2"]
 sqlite-store = ["dep:rusqlite"]
 
 [workspace]
-members = [".", "crates/proto", "crates/agent", "crates/cli"]
+members = [".", "proto", "agent", "cli"]
 resolver = "2"
+
+[[bin]]
+name = "atto-debugger"
+path = "cli/offline.rs"

@@ -4,9 +4,11 @@ mod client;
 mod commands;
 mod demo;
 mod fleet;
+#[path = "../../mcp/mod.rs"]
 mod mcp;
 mod ops;
 mod render;
+#[path = "../../web/mod.rs"]
 mod web;
 
 use client::Client;

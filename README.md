@@ -52,3 +52,11 @@ The agent, ADP protocol and CLI workspace are experimental, against simulated ru
 ## Repository interfaces
 
 `src/` is the reusable core; `cli/` contains the existing live and offline frontends, `agent/` and `proto/` are workspace crates, and `mcp/` and `web/` contain the existing CLI-linked interface modules. `formal/` and `tests/` retain their existing evidence. `.atto.cli.toml` describes the experimental live executable using the current launcher manifest shape; `.atto.mcp.toml` is a draft inventory only. Neither manifest certifies distribution or runtime support. The existing `atto-debugger` offline executable remains available.
+
+## CLI contract
+
+The v1 inventory distinguishes `atto debugger` (capture-analysis extension, executable `atto-debugger`, explicit override `ATTO_DEBUGGER_CLI` per launcher README) from `atto debug` (separate proposed launcher integration). Existing experimental standalone `atto-debug` attach/launch/fleet and simulated target examples do not prove launcher registration or compiler probe support. Keep capture analysis and live debugging distinct; arguments and structured streams are component-owned.
+
+### Specification and qualification
+
+Candidate v1 sources: [commands](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/commands-v1.md), [dispatch](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/dispatch-v1.md), [manifest/distribution](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/cli-manifest-v1.md), [Rust repository layout](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/repository-layout-v1.md), [conformance](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/conformance-v1.md). These are contract requirements, not release evidence. The component owns its parser; generic dispatch preserves native arguments and structured stdout. Managed installation requires a reviewed exact-version catalog, verified artifacts and qualified direct/launcher operation tests; layout/help alone is not qualification. Record unsupported and not-executed cases explicitly.

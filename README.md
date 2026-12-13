@@ -48,3 +48,7 @@ See [architecture and qualification](docs/architecture.md). The offline CLI dele
 ## Live-attach draft reconciliation
 
 The agent, ADP protocol and CLI workspace are experimental, against simulated runtimes only. Preserve the current main LocalFixture FIFO, supervisor event, loss/drain retirement receipts and advisory mask; the older competing capture module is not exposed. Keep offline event-v1, site correlation and optional artifact/SQLite features. The legacy workspace lockfile lacks the newer core optional dependencies: regenerate and independently review a unified lockfile before qualification. All preexisting main CI gates are retained and workspace tests added. No production listener, compiler parity, verified native execution or independent review claim. Remaining P0: authenticated endpoint lifecycle, bounded connection concurrency, token generation, absolute deadlines, session cleanup, host/guest identity and transport security.
+
+## Repository interfaces
+
+`src/` is the reusable core; `cli/` contains the existing live and offline frontends, `agent/` and `proto/` are workspace crates, and `mcp/` and `web/` contain the existing CLI-linked interface modules. `formal/` and `tests/` retain their existing evidence. `.atto.cli.toml` describes the experimental live executable using the current launcher manifest shape; `.atto.mcp.toml` is a draft inventory only. Neither manifest certifies distribution or runtime support. The existing `atto-debugger` offline executable remains available.

@@ -1,0 +1,9 @@
+# Draft interface inventory; not an installer or authorization contract.
+schema_version = "1"
+status = "experimental"
+
+[mcp]
+name = "atto-debug"
+transport = "stdio"
+entrypoint = "atto-debug"
+args = ["mcp"]

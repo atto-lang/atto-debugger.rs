@@ -1,0 +1,15 @@
+schema_version = "1"
+
+[package]
+name = "atto-debug"
+version = "0.1.0"
+kind = "cli"
+description = "Experimental Atto diagnostic CLI"
+license = "UNLICENSED"
+
+[package.repository]
+vcs = "git"
+url = "https://github.com/atto-lang/atto-debugger.rs"
+
+[cli]
+name = "atto-debug"

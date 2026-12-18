@@ -47,7 +47,7 @@ Track existing work rather than create competing schedulers. These are open PR c
 | .NET | atto-source.net#247, #139 | terminal notices and target-specific worker model |
 | Forge | atto-source.forge#419 | scheduler coverage publication and differential execution |
 | Rust | atto-source.rs#161, #50 | resumable guest Wasm and cooperative await |
-| Wasm | atto-source.wasm#50 | frame ABI and worker quiescence |
+| Wasm | atto-runtime.wasm#50 | frame ABI and worker quiescence |
 | JavaScript | atto-source.js#359 | worker receipt/ownership and cooperative execution |
 | CLI | atto-cli#4 | actual single-worker flag semantics |
 
@@ -65,7 +65,7 @@ The new `atto-debugger compare-guest` CLI consumes exactly two bounded TSV rows 
 
 The compiler-native fixture is still to be implemented in atto-platform-conformance using the approved grammar: two actor domains, one waits on controlled I/O while the other advances; deliver cancellation and a delayed completion to the retired incarnation; observe real cleanup counters and resource ledger, with deterministic expected result 42. Count two declared resources (not actor exits). For reproducibility use synthetic I/O and data, compare actual effects across worker counts, record per-space guest thread identities and distinguish helper threads. Reject hangs with a watchdog. One-worker startup and live transition are separate tests. No backend is qualified by this proposal. The v0 comparator compares same-backend same-artifact runs only, not artifacts across backends. A separate verified receipt producer must bind source/tree/compiler, target, toolchain, fixture, executable, CI step and observed assertions before any qualification claim.
 
-Existing integration candidates: atto-source.rs#161 restricted compiler-emitted Wasm frame; #50 cooperative await (actor suspension explicitly unsupported in that branch); atto-source.llvm#1192 native scheduler I/O runtime tests (stacked on #1167); atto-source.wasm#50 actor-frame reconciliation; atto-cli#4 pinned scalar single-threaded host. Rechecked 2026-11-29: no current cross-backend guest execution demonstrated. The Rust compiler README states its private-source export allowlist has zero destinations approved; do not mirror that compiler without separately approved export guard. Use source-owned CI or approved infrastructure.
+Existing integration candidates: atto-source.rs#161 restricted compiler-emitted Wasm frame; #50 cooperative await (actor suspension explicitly unsupported in that branch); atto-source.llvm#1192 native scheduler I/O runtime tests (stacked on #1167); atto-runtime.wasm#50 actor-frame reconciliation; atto-cli#4 pinned scalar single-threaded host. Rechecked 2026-11-29: no current cross-backend guest execution demonstrated. The Rust compiler README states its private-source export allowlist has zero destinations approved; do not mirror that compiler without separately approved export guard. Use source-owned CI or approved infrastructure.
 
 ## Observed per-space execution intervals (experimental)
 

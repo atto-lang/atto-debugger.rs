@@ -27,6 +27,7 @@ usage:
   atto-debug web    TARGET... [--port 7431] [--read-only] [OPTIONS]
   atto-debug mcp    TARGET... [--allow-mutation] [OPTIONS]
   atto-debug demo-target [--listen EP] [--instance NAME] [--workers N] [--rate HZ] [--duration SECS] [--storm-every N]
+  atto-debug studio        print the Atto Studio descriptor (protocol 1.0)
 
 TARGET: tcp:HOST:PORT | HOST:PORT | unix:PATH     (the runtime listens when started with ATTO_DEBUG=...)
 OPTIONS:
@@ -201,6 +202,12 @@ fn main() {
         let o = parse_opts(rest)?;
         match sub.as_str() {
             "-h" | "--help" | "help" => { print!("{USAGE}"); Ok(()) }
+            "studio" if rest.is_empty() => {
+                // Native tool descriptor for Atto Studio (protocol 1.0).
+                // Permissions are requests, never grants.
+                println!(r#"{{"id":"atto.debugger","version":"0.1.0","protocol_version":"1.0","kind":"native_tool","capabilities":["live_attach","web_console","mcp"],"commands":[{{"id":"debugger.web","title":"Open debugger web console"}},{{"id":"debugger.mcp","title":"Debugger MCP server"}}],"permissions":[{{"kind":"net","host":"127.0.0.1"}},{{"kind":"ui_notify"}}],"limits":{{"max_payload_bytes":65536,"max_headers":64}}}}"#);
+                Ok(())
+            }
             "-V" | "--version" => { println!("atto-debug {}", env!("CARGO_PKG_VERSION")); Ok(()) }
             "attach" => { let mut f = connect_fleet(&o)?; repl(&mut f, &o); Ok(()) }
             "launch" => launch(&o),

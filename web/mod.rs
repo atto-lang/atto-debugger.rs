@@ -125,7 +125,11 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
         return respond(&stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes());
     }
     if !path.starts_with("/api/") { return respond(&stream, "404 Not Found", "text/plain", b"not found"); }
-    if headers.get("x-atto-debug-token").map(String::as_str) != Some(st.token.as_str()) {
+    // Constant-time token comparison (length-independent fold).
+    let supplied = headers.get("x-atto-debug-token").map(String::as_str).unwrap_or("");
+    let mut diff = (supplied.len() != st.token.len()) as u8;
+    for (a, b) in supplied.bytes().zip(st.token.bytes()) { diff |= a ^ b; }
+    if diff != 0 {
         return respond(&stream, "401 Unauthorized", "application/json", br#"{"error":"missing or bad token"}"#);
     }
     let json_ok = |v: Value| respond(&stream, "200 OK", "application/json", v.to_string().as_bytes());

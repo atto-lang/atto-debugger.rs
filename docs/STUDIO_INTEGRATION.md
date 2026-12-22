@@ -25,7 +25,11 @@ Permissions are requests, never grants — the host applies its own policy.
 - `atto-debug web TARGET... [--port 7431]` — loopback web console
   (`crates/cli/src/web.rs`): per-launch token in the URL fragment,
   loopback `Host` check, bounded headers/payloads, read timeouts.
-- `atto-debug mcp TARGET...` — MCP server for agents.
+- `atto-debug mcp TARGET...` — stdio JSON-RPC MCP server for Atto Studio
+  hosts (via `atto-studio-mcp`): echoes the client's `protocolVersion`
+  (`2025-06-18` / `2024-11-05`). `tools/list` output is conformance-tested
+  against the `atto-studio-mcp` bounds (names, descriptions, schema
+  size/depth/node counts), in both read-only and `--allow-mutation` modes.
 - `atto-debug studio` — descriptor above.
 
 ## Hardening notes

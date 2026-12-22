@@ -159,3 +159,55 @@ impl Server {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json_depth(v: &Value) -> usize {
+        match v {
+            Value::Array(a) => a.iter().map(json_depth).max().unwrap_or(0) + 1,
+            Value::Object(o) => o.values().map(json_depth).max().unwrap_or(0) + 1,
+            _ => 0,
+        }
+    }
+    fn json_nodes(v: &Value) -> usize {
+        1 + match v {
+            Value::Array(a) => a.iter().map(json_nodes).sum(),
+            Value::Object(o) => o.values().map(json_nodes).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn tools_list_within_atto_studio_mcp_bounds() {
+        // Bounds from atto-studio-mcp: <=256 tools, names <=64 bytes and
+        // [A-Za-z0-9_.:-], descriptions <=8 KiB, schemas <=64 KiB,
+        // JSON depth <=16, <=4096 nodes.
+        for allow_mutation in [false, true] {
+            let server = Server::new(Fleet { members: Vec::new() }, allow_mutation);
+            let tools = server.tools();
+            assert!(tools.len() <= 256);
+            for t in &tools {
+                let name = t["name"].as_str().unwrap();
+                assert!(name.len() <= 64 && !name.is_empty());
+                assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-')), "{name}");
+                assert!(t["description"].as_str().unwrap().len() <= 8192, "{name}");
+                assert!(t["inputSchema"].to_string().len() <= 65536, "{name}");
+                assert!(json_depth(&t["inputSchema"]) <= 16, "{name}");
+                assert!(json_nodes(&t["inputSchema"]) <= 4096, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn initialize_echoes_supported_protocol_versions() {
+        let mut server = Server::new(Fleet { members: Vec::new() }, false);
+        for version in ["2025-06-18", "2024-11-05"] {
+            let reply = server
+                .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": version}}))
+                .unwrap();
+            assert_eq!(reply["result"]["protocolVersion"], version);
+        }
+    }
+}

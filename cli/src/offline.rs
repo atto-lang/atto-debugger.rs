@@ -56,6 +56,7 @@ fn main() {
             eprintln!("storage commands require the sqlite-store feature");
             std::process::exit(2);
         }
+        #[cfg(feature = "sqlite-store")]
         return;
     }
     if args == ["summarize-v1"] {

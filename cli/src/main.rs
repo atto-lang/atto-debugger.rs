@@ -4,11 +4,11 @@ mod client;
 mod commands;
 mod demo;
 mod fleet;
-#[path = "../../mcp/mod.rs"]
+#[path = "../../mcp/src/mod.rs"]
 mod mcp;
 mod ops;
 mod render;
-#[path = "../../web/mod.rs"]
+#[path = "../../web/src/mod.rs"]
 mod web;
 
 use client::Client;
@@ -26,6 +26,7 @@ usage:
   atto-debug launch [OPTIONS] -- PROGRAM [ARGS...]        start PROGRAM with the agent dialing back
   atto-debug web    TARGET... [--port 7431] [--read-only] [OPTIONS]
   atto-debug mcp    TARGET... [--allow-mutation] [OPTIONS]
+  atto-debug dap    TARGET... [--tenant-vm ID] [--allow-raw-memory] [OPTIONS]
   atto-debug demo-target [--listen EP] [--instance NAME] [--workers N] [--rate HZ] [--duration SECS] [--storm-every N]
   atto-debug studio        print the Atto Studio descriptor (protocol 1.0)
 
@@ -195,6 +196,19 @@ fn launch(o: &Opts) -> Result<(), String> {
     Ok(())
 }
 
+struct FleetDapBackend(Fleet);
+
+impl atto_debug_dap::DapBackend for FleetDapBackend {
+    fn send(&mut self, req: atto_debug_proto::Request) -> Result<atto_debug_proto::Reply, String> {
+        self.0
+            .broadcast(&req)
+            .into_iter()
+            .next()
+            .map(|(_, r)| r)
+            .unwrap_or_else(|| Err("no connected instance".into()))
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some((sub, rest)) = args.split_first() else { print!("{USAGE}"); return };
@@ -205,7 +219,7 @@ fn main() {
             "studio" if rest.is_empty() => {
                 // Native tool descriptor for Atto Studio (protocol 1.0).
                 // Permissions are requests, never grants.
-                println!(r#"{{"id":"atto.debugger","version":"0.1.0","protocol_version":"1.0","kind":"native_tool","capabilities":["live_attach","web_console","mcp"],"commands":[{{"id":"debugger.web","title":"Open debugger web console"}},{{"id":"debugger.mcp","title":"Debugger MCP server"}}],"permissions":[{{"kind":"net","host":"127.0.0.1"}},{{"kind":"ui_notify"}}],"limits":{{"max_payload_bytes":65536,"max_headers":64}}}}"#);
+                println!(r#"{{"id":"atto.debugger","version":"0.1.0","protocol_version":"1.0","kind":"native_tool","capabilities":["live_attach","web_console","mcp","dap","semantic_inspection"],"commands":[{{"id":"debugger.web","title":"Open debugger web console"}},{{"id":"debugger.mcp","title":"Debugger MCP server"}},{{"id":"debugger.dap","title":"Debugger DAP server"}}],"permissions":[{{"kind":"net","host":"127.0.0.1"}},{{"kind":"ui_notify"}}],"limits":{{"max_payload_bytes":65536,"max_headers":64}}}}"#);
                 Ok(())
             }
             "-V" | "--version" => { println!("atto-debug {}", env!("CARGO_PKG_VERSION")); Ok(()) }
@@ -219,6 +233,17 @@ fn main() {
                 let f = connect_fleet(&o)?;
                 mcp::Server::new(f, o.allow_mutation).serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
                 Ok(())
+            }
+            "dap" => {
+                let f = connect_fleet(&o)?;
+                let auth = atto_debug_proto::DebugAuthContext {
+                    principal: o.kv.get("principal").cloned().unwrap_or_else(|| "dap-client".into()),
+                    allowed_tenant_vm: o.kv.get("tenant-vm").cloned(),
+                    allow_raw_memory: o.kv.get("allow-raw-memory").is_some_and(|v| v == "true" || v == "1"),
+                    allow_mutation: false,
+                };
+                let mut dap = atto_debug_dap::DapServer::new(FleetDapBackend(f), auth);
+                dap.serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout()).map_err(|e| e.to_string())
             }
             "demo-target" => demo::run(demo::DemoOpts {
                 listen: o.kv.get("listen").cloned(),

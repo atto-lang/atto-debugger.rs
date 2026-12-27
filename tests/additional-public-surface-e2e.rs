@@ -26,32 +26,60 @@ fn summarize_counts_events_gaps_and_streams() {
 #[test]
 fn summarize_rejects_malformed_rows_and_unknown_kinds() {
     assert!(summarize("only\tthree\tfields\n".as_bytes()).is_err());
-    assert!(summarize(
-        "inst\tboot\tshort\t0\tactor\t1\tspawn\n".as_bytes()
-    ).is_err());
+    assert!(summarize("inst\tboot\tshort\t0\tactor\t1\tspawn\n".as_bytes()).is_err());
     assert!(summarize(
         "inst\tboot\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\t0\tactor\t1\tteleport\n"
             .as_bytes()
     ).is_err());
-    assert!(summarize("".as_bytes()).is_err(), "empty capture must be rejected");
+    assert!(
+        summarize("".as_bytes()).is_err(),
+        "empty capture must be rejected"
+    );
 }
 
 #[test]
 fn launch_intent_requires_declared_capability() {
-    assert_eq!(launch_intent(&args(&["--capability=none"])).unwrap(), LaunchIntent::Dormant);
+    assert_eq!(
+        launch_intent(&args(&["--capability=none"])).unwrap(),
+        LaunchIntent::Dormant
+    );
     assert_eq!(
         launch_intent(&args(&["--capability=dynamic", "--debugger"])).unwrap(),
         LaunchIntent::RequestLocalDiagnostics
     );
     assert_eq!(
-        launch_intent(&args(&["--capability=dynamic", "--debugger", "--debugger-port=9229"])).unwrap(),
+        launch_intent(&args(&[
+            "--capability=dynamic",
+            "--debugger",
+            "--debugger-port=9229"
+        ]))
+        .unwrap(),
         LaunchIntent::RequestTcpDiagnostics(9229)
     );
-    assert!(launch_intent(&args(&["--debugger"])).is_err(), "missing capability");
-    assert!(launch_intent(&args(&["--capability=none", "--debugger"])).is_err(), "stripped build");
-    assert!(launch_intent(&args(&["--capability=dynamic", "--debugger-port=9229"])).is_err(), "port without activation");
-    assert!(launch_intent(&args(&["--capability=dynamic", "--debugger", "--debugger-port=0"])).is_err());
-    assert!(launch_intent(&args(&["--capability=dynamic", "--debugger", "--debugger-port=99999"])).is_err());
+    assert!(
+        launch_intent(&args(&["--debugger"])).is_err(),
+        "missing capability"
+    );
+    assert!(
+        launch_intent(&args(&["--capability=none", "--debugger"])).is_err(),
+        "stripped build"
+    );
+    assert!(
+        launch_intent(&args(&["--capability=dynamic", "--debugger-port=9229"])).is_err(),
+        "port without activation"
+    );
+    assert!(launch_intent(&args(&[
+        "--capability=dynamic",
+        "--debugger",
+        "--debugger-port=0"
+    ]))
+    .is_err());
+    assert!(launch_intent(&args(&[
+        "--capability=dynamic",
+        "--debugger",
+        "--debugger-port=99999"
+    ]))
+    .is_err());
     assert!(launch_intent(&args(&["--capability=dynamic", "--bogus"])).is_err());
     assert!(launch_intent(&args(&["--capability=dynamic", "--capability=none"])).is_err());
 }

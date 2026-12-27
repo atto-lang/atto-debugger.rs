@@ -8,11 +8,13 @@
 
 pub mod cohort;
 pub mod program;
+pub mod semantic;
 pub mod site;
 pub mod wire;
 
 pub use cohort::{Cohort, RequestCtx};
 pub use program::{Compiled, Env, Program, Template, Tier, Value};
+pub use semantic::*;
 pub use site::{FieldDecl, FieldTy, SiteDecl, SiteKind, SiteSelector};
 pub use wire::*;
 

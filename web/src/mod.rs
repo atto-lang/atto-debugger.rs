@@ -5,6 +5,7 @@
 //! sites) and a loopback `Host` header, blocking CSRF and DNS rebinding.
 
 use crate::commands::{self, Cmd};
+use maud::{html, Markup, PreEscaped};
 use crate::fleet::{Fleet, Rollout};
 use crate::ops;
 use atto_debug_proto::Request;
@@ -122,7 +123,7 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
     r.read_exact(&mut body)?;
 
     if method == "GET" && (path == "/" || path == "/index.html") {
-        return respond(&stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes());
+        return respond(&stream, "200 OK", "text/html; charset=utf-8", render_page(st.read_only).as_bytes());
     }
     if !path.starts_with("/api/") { return respond(&stream, "404 Not Found", "text/plain", b"not found"); }
     // Constant-time token comparison (length-independent fold).
@@ -171,11 +172,48 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
     }
 }
 
-const PAGE: &str = r##"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>atto debug</title>
-<style>
-:root{--bg:#fbfbfa;--fg:#1d1d1b;--mute:#6b6b66;--line:#e4e3df;--card:#fff;--acc:#2f5bd3;--bad:#b3261e;--ok:#1e7a46;color-scheme:light dark}
+/// Server-rendered console page (maud). The read-only badge is rendered
+/// server-side from `State::read_only`; live tables still poll the
+/// token-gated API client-side, as before.
+fn render_page(read_only: bool) -> String {
+    let markup: Markup = html! {
+        (maud::DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width,initial-scale=1";
+                title { "atto debug" }
+                style { (PreEscaped(CSS)) }
+            }
+            body {
+                header {
+                    h1 { "atto debug" }
+                    span id="summary" { "connecting…"
+                        @if read_only { " · read-only" }
+                    }
+                }
+                main {
+                    section class="wide" {
+                        h2 { "Command" }
+                        form id="f" {
+                            input id="cmd" autocomplete="off" placeholder="trace fn:Worker.* where \"attempt >= 2\" cohort pct:5 ttl 120   ·   help" {}
+                            button { "Run" }
+                        }
+                        pre id="out" class="mute" { "Commands run on every attached instance. Patches roll out with the configured stages and roll back on failure." }
+                    }
+                    section { h2 { "Instances" } table id="inst" {} }
+                    section { h2 { "Patches" } table id="patches" {} }
+                    section { h2 { "Supervisor boundaries" } div id="bound" {} }
+                    section { h2 { "Events" } pre id="events" {} }
+                }
+                script { (PreEscaped(JS)) }
+            }
+        }
+    };
+    markup.into_string()
+}
+
+const CSS: &str = r##":root{--bg:#fbfbfa;--fg:#1d1d1b;--mute:#6b6b66;--line:#e4e3df;--card:#fff;--acc:#2f5bd3;--bad:#b3261e;--ok:#1e7a46;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ecebe7;--mute:#9a9993;--line:#2c2c2a;--card:#1d1d1c;--acc:#7c9cff;--bad:#ff8a80;--ok:#6fd49b}}
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}
 header{display:flex;gap:16px;align-items:baseline;padding:14px 20px;border-bottom:1px solid var(--line)}
@@ -189,20 +227,8 @@ pre{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0;white-spa
 #events{height:340px;overflow:auto}#out{max-height:260px;overflow:auto}
 form{display:flex;gap:8px;margin-bottom:8px}input{flex:1;font:13px ui-monospace,Menlo,monospace;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer}
-.bad{color:var(--bad)}.ok{color:var(--ok)}.wide{grid-column:1/-1}.mute{color:var(--mute)}
-</style></head><body>
-<header><h1>atto debug</h1><span id="summary">connecting…</span></header>
-<main>
-<section class="wide"><h2>Command</h2>
-<form id="f"><input id="cmd" autocomplete="off" placeholder='trace fn:Worker.* where "attempt >= 2" cohort pct:5 ttl 120   ·   help'><button>Run</button></form>
-<pre id="out" class="mute">Commands run on every attached instance. Patches roll out with the configured stages and roll back on failure.</pre></section>
-<section><h2>Instances</h2><table id="inst"></table></section>
-<section><h2>Patches</h2><table id="patches"></table></section>
-<section><h2>Supervisor boundaries</h2><div id="bound"></div></section>
-<section><h2>Events</h2><pre id="events"></pre></section>
-</main>
-<script>
-const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';
+.bad{color:var(--bad)}.ok{color:var(--ok)}.wide{grid-column:1/-1}.mute{color:var(--mute)}"##;
+const JS: &str = r##"const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';
 const api=(p,o={})=>fetch(p,{...o,headers:{'X-Atto-Debug-Token':token,'Content-Type':'application/json'}}).then(r=>r.json());
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let last=0;
@@ -233,6 +259,22 @@ document.getElementById('f').onsubmit=async ev=>{ev.preventDefault();const c=doc
   const r=await api('/api/cmd',{method:'POST',body:JSON.stringify({command:c})});
   const o=document.getElementById('out');o.className=r.error?'bad':'';o.textContent=r.error||((r.log||[]).join('\n')+(r.text||''));state()};
 const tick=()=>Promise.all([state(),events()]).catch(e=>document.getElementById('summary').textContent='error: '+e);
-tick();setInterval(tick,1500);
-</script></body></html>
-"##;
+tick();setInterval(tick,1500);"##;
+
+
+#[cfg(test)]
+mod ssr_tests {
+    use super::*;
+
+    #[test]
+    fn ssr_page_renders_read_only_badge_and_keeps_console_ids() {
+        let ro = render_page(true);
+        assert!(ro.contains("connecting… · read-only"), "{ro}");
+        for id in ["id=\"summary\"", "id=\"f\"", "id=\"cmd\"", "id=\"out\"", "id=\"inst\"", "id=\"patches\"", "id=\"bound\"", "id=\"events\""] {
+            assert!(ro.contains(id), "{id} missing");
+        }
+        assert!(ro.contains("/api/state") && ro.contains("/api/events") && ro.contains("/api/cmd"));
+        let rw = render_page(false);
+        assert!(rw.contains("connecting…</span>"), "{rw}");
+    }
+}

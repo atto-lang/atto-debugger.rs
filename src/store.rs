@@ -308,7 +308,7 @@ impl Store {
             while let Some(row) = rows.next().map_err(db)? {
                 let n = unpack(row.get(0).map_err(db)?)?;
                 if receipt.removed == limit || n > through ||
-                    receipt.stream_high_watermark.map_or(true, |w| n > w) {
+                    receipt.stream_high_watermark.is_none_or(|w| n > w) {
                     return Err("retention receipt invariant".into());
                 }
                 receipt.removed += 1;
@@ -331,6 +331,7 @@ impl Store {
     /// the timeline in one SQLite snapshot. No digest authentication, source
     /// resolution, permission or completeness claim is made by this check.
     /// Missing stream and identity mismatch are errors, never empty success.
+    #[allow(clippy::too_many_arguments)]
     pub fn timeline_for_identity(&mut self, expected: &BuildIdentity,
         instance: &str, boot: &str, actor: &str, incarnation: u64,
         after: Option<u64>, limit: usize) -> Result<Vec<TimelineEvent>, String> {

@@ -47,17 +47,18 @@ fn main() {
     }
     if matches!(args.first().map(String::as_str), Some("ingest-v1" | "timeline")) {
         #[cfg(feature = "sqlite-store")]
-        if let Err(e) = storage_command(&args) {
-            eprintln!("storage error: {e}");
-            std::process::exit(1);
+        {
+            if let Err(e) = storage_command(&args) {
+                eprintln!("storage error: {e}");
+                std::process::exit(1);
+            }
+            return;
         }
         #[cfg(not(feature = "sqlite-store"))]
         {
             eprintln!("storage commands require the sqlite-store feature");
             std::process::exit(2);
         }
-        #[cfg(feature = "sqlite-store")]
-        return;
     }
     if args == ["summarize-v1"] {
         match summarize_v1(io::stdin().lock()) {

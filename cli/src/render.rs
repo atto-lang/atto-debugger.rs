@@ -66,6 +66,52 @@ pub fn reply(r: &Reply) -> String {
             for f in &report.findings { let _ = writeln!(o, "  ! {f}"); }
             if report.lost_observations > 0 { let _ = writeln!(o, "  ({} boundary observations lost to contention; counts are lower bounds)", report.lost_observations); }
         }
+        Reply::Capabilities { capabilities } => {
+            let names: Vec<String> = capabilities.iter().map(|c| format!("{c:?}")).collect();
+            let _ = writeln!(o, "capabilities: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+        }
+        Reply::ActorHeap { snapshot } => {
+            let _ = writeln!(
+                o,
+                "actor #{} ({}) tenant={}  allocations={}  logical_bytes={}",
+                snapshot.actor_id,
+                snapshot.actor_type,
+                snapshot.tenant_vm_id.as_deref().unwrap_or("host"),
+                snapshot.live_allocation_count,
+                snapshot.total_logical_bytes
+            );
+            for a in &snapshot.allocations {
+                let _ = writeln!(
+                    o,
+                    "  alloc #{} {} ({} B) owner={:?} readers={:?}",
+                    a.allocation_id, a.type_name, a.logical_size_bytes, a.ownership.owner_actor_id, a.ownership.shared_reader_actors
+                );
+            }
+        }
+        Reply::Allocation { snapshot } => {
+            let _ = writeln!(
+                o,
+                "alloc #{} {} ({} B) tenant={}  owner={:?}  copy={:?}  reclaim={:?}",
+                snapshot.allocation_id,
+                snapshot.type_name,
+                snapshot.logical_size_bytes,
+                snapshot.tenant_vm_id.as_deref().unwrap_or("host"),
+                snapshot.ownership.owner_actor_id,
+                snapshot.ownership.provenance.copy_kind,
+                snapshot.ownership.reclamation
+            );
+            if let Some(p) = &snapshot.physical_layout {
+                let _ = writeln!(o, "  physical 0x{:x} align={} pad={} bytes={}", p.address, p.alignment, p.padding_bytes, p.raw_bytes_hex);
+            }
+        }
+        Reply::MutationDiagnostic { diagnostic } => {
+            let _ = writeln!(
+                o,
+                "alloc #{} @ 0x{:x} mutation_allowed={}  {}",
+                diagnostic.allocation_id, diagnostic.site_pc, diagnostic.mutation_allowed, diagnostic.reason
+            );
+        }
+        Reply::SemanticError { error } => { let _ = writeln!(o, "semantic error: {error}"); }
         Reply::Pong { session_expires_ms } => { let _ = writeln!(o, "pong (lease {}s)", session_expires_ms / 1000); }
         Reply::Detached { reverted } => { let _ = writeln!(o, "detached; reverted {}", if reverted.is_empty() { "nothing".into() } else { reverted.join(", ") }); }
         Reply::Error { message } => { let _ = writeln!(o, "error: {message}"); }

@@ -6,7 +6,7 @@
 use crate::commands;
 use crate::fleet::{Fleet, Rollout};
 use crate::ops;
-use atto_debug_proto::{Action, Cohort, OnDetach, PatchSpec, Request, SiteSelector};
+use atto_debug_proto::{Action, Cohort, DebugAuthContext, OnDetach, PatchSpec, Request, SiteSelector};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -33,6 +33,25 @@ impl Server {
             tool("debug_events", "Fetch new trace/log events from all instances since the previous call.", json!({"wait_ms": {"type": "integer", "description": "long-poll up to this many ms (max 5000)"}}), &[]),
             tool("debug_tree", "Actors grouped by supervisor, with incarnation, restarts and last exit reason.", json!({}), &[]),
             tool("debug_boundaries", "Supervisor/actor boundary report: cross-supervisor message edges, restart counts, restart storms and escalations.", json!({}), &[]),
+            tool("debug_capabilities", "Negotiate backend semantic debugging capabilities (Core Semantic vs Physical/Linear Memory).", json!({}), &[]),
+            tool("debug_inspect_actor_heap", "Read-only inspection of an actor's heap, strictly scoped by TenantVM authorization.", json!({
+                "actor_id": {"type": "integer", "description": "Actor ID to inspect"},
+                "tenant_vm": {"type": "string", "description": "Optional TenantVM isolation scope"},
+                "principal": {"type": "string", "description": "Caller principal identity"}
+            }), &["actor_id"]),
+            tool("debug_inspect_allocation", "Read-only inspection of an allocation: typed value, ownership/borrow state, copy disposition, and reclamation plan.", json!({
+                "allocation_id": {"type": "integer", "description": "Logical allocation ID"},
+                "include_physical": {"type": "boolean", "description": "Request native physical layout (requires PhysicalRawMemoryRead capability)"},
+                "allow_raw_memory": {"type": "boolean", "description": "Session raw-memory permission flag"},
+                "tenant_vm": {"type": "string", "description": "Optional TenantVM isolation scope"},
+                "principal": {"type": "string", "description": "Caller principal identity"}
+            }), &["allocation_id"]),
+            tool("debug_explain_mutation_rejection", "Explain why mutation of an allocation is blocked at a given PC using static borrow metadata.", json!({
+                "allocation_id": {"type": "integer", "description": "Logical allocation ID"},
+                "site_pc": {"type": "integer", "description": "Program counter to query against static borrow intervals"},
+                "tenant_vm": {"type": "string", "description": "Optional TenantVM isolation scope"},
+                "principal": {"type": "string", "description": "Caller principal identity"}
+            }), &["allocation_id", "site_pc"]),
         ];
         if self.allow_mutation {
             let common = json!({
@@ -54,6 +73,15 @@ impl Server {
             t.push(tool("debug_jit", "Flip the compiled probe tier. threshold 0 promotes every patch immediately.", json!({"enabled": {"type": "boolean"}, "threshold": {"type": "integer"}}), &["enabled"]));
         }
         t
+    }
+
+    fn read_only_auth(args: &Value) -> DebugAuthContext {
+        DebugAuthContext {
+            principal: args["principal"].as_str().unwrap_or("mcp-client").into(),
+            allowed_tenant_vm: args["tenant_vm"].as_str().map(String::from),
+            allow_raw_memory: args["allow_raw_memory"].as_bool().unwrap_or(false),
+            allow_mutation: false,
+        }
     }
 
     fn patch(args: &Value, action: Action) -> Result<(PatchSpec, Rollout), String> {
@@ -81,6 +109,24 @@ impl Server {
             "debug_patches" => (Request::Patches, Rollout::default()),
             "debug_tree" => (Request::Tree, Rollout::default()),
             "debug_boundaries" => (Request::Boundaries, Rollout::default()),
+            "debug_capabilities" => (Request::Capabilities, Rollout::default()),
+            "debug_inspect_actor_heap" => {
+                let actor_id = args["actor_id"].as_u64().ok_or("actor_id required")?;
+                let auth = Self::read_only_auth(args);
+                (Request::InspectActorHeap { auth, actor_id }, Rollout::default())
+            }
+            "debug_inspect_allocation" => {
+                let allocation_id = args["allocation_id"].as_u64().ok_or("allocation_id required")?;
+                let include_physical = args["include_physical"].as_bool().unwrap_or(false);
+                let auth = Self::read_only_auth(args);
+                (Request::InspectAllocation { auth, allocation_id, include_physical }, Rollout::default())
+            }
+            "debug_explain_mutation_rejection" => {
+                let allocation_id = args["allocation_id"].as_u64().ok_or("allocation_id required")?;
+                let site_pc = args["site_pc"].as_u64().ok_or("site_pc required")?;
+                let auth = Self::read_only_auth(args);
+                (Request::ExplainMutationRejection { auth, allocation_id, site_pc }, Rollout::default())
+            }
             "debug_events" => {
                 let wait = args["wait_ms"].as_u64().unwrap_or(0).min(5000);
                 let evs = self.fleet.poll(&mut self.cursors, wait);

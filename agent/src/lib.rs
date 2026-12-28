@@ -18,6 +18,7 @@
 //! (verified programs, capped patches per site), explicit loss accounting.
 #![forbid(unsafe_code)]
 
+pub mod semantic;
 pub mod transport;
 
 pub use atto_debug_proto as proto;
@@ -25,8 +26,9 @@ pub use atto_debugger::activation::Capability;
 
 use atto_debug_proto::program::{Env, Program, Template, Tier, Value};
 use atto_debug_proto::{
-    Action, ActorInfo, BoundaryEdge, BoundaryReport, BuildIdentity, Cohort, Event, JitState, OnDetach,
-    PatchSpec, PatchState, PatchStatus, Reply, Request, RequestCtx, RestartStat, SiteDecl, SiteKind, ADP_VERSION,
+    Action, ActorInfo, BoundaryEdge, BoundaryReport, BuildIdentity, Cohort, DebugCapability, Event,
+    JitState, OnDetach, PatchSpec, PatchState, PatchStatus, Reply, Request, RequestCtx, RestartStat,
+    SemanticDebugError, SiteDecl, SiteKind, ADP_VERSION,
 };
 use atto_debugger::activation::{Controller, Generation, SessionId, MAX_SESSION_DURATION};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -151,6 +153,7 @@ pub struct Agent {
     session_serial: AtomicU64,
     patch_serial: AtomicU64,
     tree_provider: OnceLock<TreeProvider>,
+    semantic_adapter: OnceLock<Arc<dyn semantic::SemanticDebugAdapter>>,
     shutdown: AtomicBool,
     needs_rearm: AtomicBool,
     boundary_lost: AtomicU64,
@@ -188,6 +191,7 @@ impl Agent {
             session_serial: AtomicU64::new(0),
             patch_serial: AtomicU64::new(0),
             tree_provider: OnceLock::new(),
+            semantic_adapter: OnceLock::new(),
             shutdown: AtomicBool::new(false),
             needs_rearm: AtomicBool::new(false),
             boundary_lost: AtomicU64::new(0),
@@ -212,6 +216,15 @@ impl Agent {
     /// (called on the debugger's thread, never on a probe path).
     pub fn set_tree_provider(&self, f: impl Fn() -> Vec<ActorInfo> + Send + Sync + 'static) {
         let _ = self.tree_provider.set(Box::new(f));
+    }
+
+    /// Register a backend semantic debug adapter. Automatically wrapped in
+    /// `GuardedSemanticAdapter` so TenantVM isolation and capability checks
+    /// are enforced on every request.
+    pub fn set_semantic_adapter<A: semantic::SemanticDebugAdapter + 'static>(&self, adapter: A) {
+        let guarded: Arc<dyn semantic::SemanticDebugAdapter> =
+            Arc::new(semantic::GuardedSemanticAdapter::new(adapter));
+        let _ = self.semantic_adapter.set(guarded);
     }
 
     // ------------------------------------------------------------ probe path
@@ -422,6 +435,49 @@ impl Agent {
                 Reply::Tree { actors }
             }
             Request::Boundaries => Reply::Boundaries { report: self.boundary_report() },
+            Request::Capabilities => {
+                let capabilities = match self.semantic_adapter.get() {
+                    Some(a) => a.capabilities().to_vec(),
+                    None => Vec::new(),
+                };
+                Reply::Capabilities { capabilities }
+            }
+            Request::InspectActorHeap { auth, actor_id } => match self.semantic_adapter.get() {
+                Some(a) => match a.inspect_actor_heap(&auth, actor_id) {
+                    Ok(snapshot) => Reply::ActorHeap { snapshot },
+                    Err(error) => Reply::SemanticError { error },
+                },
+                None => Reply::SemanticError {
+                    error: SemanticDebugError::UnsupportedCapability {
+                        capability: DebugCapability::CoreSemanticInspection,
+                        message: "no semantic debug adapter registered on this runtime".into(),
+                    },
+                },
+            },
+            Request::InspectAllocation { auth, allocation_id, include_physical } => match self.semantic_adapter.get() {
+                Some(a) => match a.inspect_allocation(&auth, allocation_id, include_physical) {
+                    Ok(snapshot) => Reply::Allocation { snapshot },
+                    Err(error) => Reply::SemanticError { error },
+                },
+                None => Reply::SemanticError {
+                    error: SemanticDebugError::UnsupportedCapability {
+                        capability: DebugCapability::CoreSemanticInspection,
+                        message: "no semantic debug adapter registered on this runtime".into(),
+                    },
+                },
+            },
+            Request::ExplainMutationRejection { auth, allocation_id, site_pc } => match self.semantic_adapter.get() {
+                Some(a) => match a.explain_mutation_rejection(&auth, allocation_id, site_pc) {
+                    Ok(diagnostic) => Reply::MutationDiagnostic { diagnostic },
+                    Err(error) => Reply::SemanticError { error },
+                },
+                None => Reply::SemanticError {
+                    error: SemanticDebugError::UnsupportedCapability {
+                        capability: DebugCapability::StaticOwnershipMetadata,
+                        message: "no semantic debug adapter registered on this runtime".into(),
+                    },
+                },
+            },
             Request::Ping => match self.renew_session(conn_session) {
                 Ok(expires) => Reply::Pong { session_expires_ms: expires },
                 Err(e) => err(e),

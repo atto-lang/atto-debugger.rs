@@ -4,6 +4,10 @@
 
 use crate::cohort::Cohort;
 use crate::program::Tier;
+use crate::semantic::{
+    ActorHeapSnapshot, AllocationSnapshot, DebugAuthContext, DebugCapability,
+    MutationDiagnostic, SemanticDebugError,
+};
 use crate::site::{SiteDecl, SiteKind, SiteSelector};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
@@ -130,6 +134,23 @@ pub enum Request {
     Poll { #[serde(default)] after_seq: u64, #[serde(default = "poll_max")] max: usize, #[serde(default)] wait_ms: u64 },
     Tree,
     Boundaries,
+    /// Negotiate backend debugging capabilities (Core Semantic vs Physical/Linear Memory).
+    Capabilities,
+    /// Read-only inspection of an actor's heap, strictly gated by `auth`.
+    InspectActorHeap { auth: DebugAuthContext, actor_id: u64 },
+    /// Read-only inspection of a single allocation with ownership/provenance metadata.
+    InspectAllocation {
+        auth: DebugAuthContext,
+        allocation_id: u64,
+        #[serde(default)]
+        include_physical: bool,
+    },
+    /// Explain why mutation is rejected at a given program counter using static borrow metadata.
+    ExplainMutationRejection {
+        auth: DebugAuthContext,
+        allocation_id: u64,
+        site_pc: u64,
+    },
     Ping,
     Detach,
 }
@@ -250,6 +271,11 @@ pub enum Reply {
     Events { events: Vec<Event>, next_seq: u64, dropped: u64 },
     Tree { actors: Vec<ActorInfo> },
     Boundaries { report: BoundaryReport },
+    Capabilities { capabilities: Vec<DebugCapability> },
+    ActorHeap { snapshot: ActorHeapSnapshot },
+    Allocation { snapshot: AllocationSnapshot },
+    MutationDiagnostic { diagnostic: MutationDiagnostic },
+    SemanticError { error: SemanticDebugError },
     Pong { session_expires_ms: u64 },
     Detached { reverted: Vec<String> },
     Error { message: String },

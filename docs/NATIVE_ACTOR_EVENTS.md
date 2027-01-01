@@ -29,7 +29,7 @@ The end of a timeline of an actor that fails on its fifth message:
 ## Source positions
 
 Both compilers can compile a program so that the recording says which statement
-spawned or sent, and atto-source.cranelift also which one failed, and why:
+spawned, sent or failed, and why it failed:
 
 ```
 # atto-source.llvm

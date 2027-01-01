@@ -69,7 +69,9 @@ above: both compilers give a statement the same key and position.
 
 `NAME` is yours: it tells instances of the program apart. One run is one boot. In
 `probes.tsv`, each row is a probe number, the file and the site key, which
-AttoIndex and AttoCoverage use too.
+AttoIndex and AttoCoverage use too. A receive, a restart and an end happen between
+statements, so they name the function, for example `Counter.receive/1`. These rows
+follow the statements. An actor whose `receive` has no statement has no such row.
 
 It writes nothing unless everything belongs together: the recording and the
 program of the build receipt, the receipt and the object of the compiler's map, the

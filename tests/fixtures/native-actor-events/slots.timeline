@@ -1,0 +1,12 @@
+0	main	send 0 to Fan#1	slots.atto:24:6
+1	main	spawn Sink#2	slots.atto:17:9
+2	main	spawn Sink#3	slots.atto:17:9
+3	main	spawn Fan#1	slots.atto:25:7
+4	Fan#1	receive 0
+5	Fan#1	send 0 to Sink#2	slots.atto:9:5
+6	Fan#1	send 0 to Sink#3	slots.atto:9:5
+7	Sink#3	receive 0
+8	Sink#2	receive 0
+9	Sink#3	stop
+10	Sink#2	stop
+11	Fan#1	stop

@@ -1,0 +1,19 @@
+atto-actor-events-v2
+image	1	7566ad28eec8518ed4a654d78c1055c7c5c51ebef15d2606218bd1b7d5d5dfe9
+actor	0	main	4	0
+actor	1	Fan	4	0
+actor	2	Sink	2	0
+actor	3	Sink	2	0
+event	0	0	1	1	send	1	0	1
+event	1	0	1	1	spawn	2	-	3
+event	2	0	1	1	spawn	3	-	3
+event	3	0	1	1	spawn	1	-	2
+event	4	1	1	1	receive	-	0	-
+event	5	1	1	1	send	2	0	0
+event	6	1	1	1	send	3	0	0
+event	7	3	1	1	receive	-	0	-
+event	8	2	1	1	receive	-	0	-
+event	9	3	1	1	stop	-	-	-
+event	10	2	1	1	stop	-	-	-
+event	11	1	1	1	stop	-	-	-
+end	12

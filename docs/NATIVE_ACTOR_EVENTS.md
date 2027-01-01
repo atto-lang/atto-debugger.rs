@@ -28,11 +28,15 @@ The end of a timeline of an actor that fails on its fifth message:
 
 ## Source positions
 
-atto-source.cranelift can compile a program so that the recording says which
-statement spawned or sent:
+Both compilers can compile a program so that the recording says which statement
+spawned or sent:
 
 ```
+# atto-source.llvm
+atto-llvm --emit-debug-nominal-object-v1 failures.atto failures.atto sites.json -o GUEST.o
+# or atto-source.cranelift
 orescranelift emit-debug-nominal-object-v1 failures.atto failures.atto sites.json > GUEST.o
+
 # link and run as above
 atto-debugger actor-timeline --sites sites.json < events.tsv
 ```
@@ -43,7 +47,7 @@ atto-debugger actor-timeline --sites sites.json < events.tsv
 
 The recording names the map it needs by digest. A map of another program, or one
 that was changed, is refused. After a hot upgrade, give one `--sites` for each
-version. atto-source.llvm does not compile such programs yet.
+version.
 
 ## The exact build, and AttoIndex
 
@@ -53,11 +57,14 @@ build, and into the map from its probes to the sites of an
 [AttoIndex](https://github.com/atto-lang/atto-index.rs):
 
 ```
-atto-index update . --attoc orescranelift          # the compiler that built the program
+atto-index update . --attoc orescranelift
 atto-index site-pins failures.atto > pins.json
 atto-debugger actor-capture NAME OUT/build-receipt.json sites.json pins.json probes.tsv \
   < events.tsv > capture.tsv
 ```
+
+`atto-llvm` writes no index facts yet. Index its programs with `orescranelift`, as
+above: both compilers give a statement the same key and position.
 
 `NAME` is yours: it tells instances of the program apart. One run is one boot. In
 `probes.tsv`, each row is a probe number, the file and the site key, which

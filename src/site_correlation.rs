@@ -39,11 +39,15 @@ fn valid_key(key: &SiteKey) -> bool {
         || key.unit.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
         return false;
     }
-    let Some((function, ordinal)) = key.local_id.rsplit_once("/site/") else { return false; };
-    !function.is_empty() && !ordinal.is_empty()
-        && ordinal.bytes().all(|b| b.is_ascii_digit())
-        && (ordinal.len() == 1 || !ordinal.starts_with('0'))
-        && ordinal.parse::<u64>().is_ok()
+    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit())
+        && (s.len() == 1 || !s.starts_with('0'))
+        && s.parse::<u64>().is_ok();
+    // A statement, or a function: `<name>/<arity>`, with `~<n>` if it is overloaded.
+    if let Some((function, ordinal)) = key.local_id.rsplit_once("/site/") {
+        return !function.is_empty() && number(ordinal);
+    }
+    let Some((name, arity)) = key.local_id.split_once('/') else { return false; };
+    !name.is_empty() && arity.split_once('~').map_or(number(arity), |(arity, n)| number(arity) && number(n))
 }
 
 impl DeclaredSiteMap {
@@ -119,7 +123,7 @@ mod tests {
         let id = identity();
         let a = key("a.atto", "f/0/site/0");
         assert!(DeclaredSiteMap::new(id.clone(), &[(0, a.clone()), (0, a.clone())]).is_err());
-        for local in ["", "f/0", "f/0/site/00", "f/0/site/+1", "f/0/site/18446744073709551616", "::f/site/0"] {
+        for local in ["", "f", "/0", "f/", "f/00", "f/0/1", "f/0~", "f/0/site/", "f/0/site/00", "f/0/site/+1", "f/0/site/18446744073709551616", "::f/site/0"] {
             assert!(DeclaredSiteMap::new(id.clone(), &[(0, key("a.atto", local))]).is_err());
         }
         for unit in ["", "a::b", "a\nb", "/a.atto", "a//b.atto", "./a.atto", "a/../b.atto", "a\\b.atto", "C:a.atto", "a.atto/"] {
@@ -130,6 +134,9 @@ mod tests {
         let mut invalid = id.clone();
         invalid.artifact = "x".repeat(64);
         assert!(DeclaredSiteMap::new(invalid, &[]).is_err());
+        for function in ["f/0", "Counter.receive/1", "f/1~2"] {
+            assert!(DeclaredSiteMap::new(id.clone(), &[(0, key("a.atto", function))]).is_ok());
+        }
         let edge = key("a.atto", "f/0/site/18446744073709551615");
         let map = DeclaredSiteMap::new(id.clone(), &[(u64::MAX, edge.clone())]).unwrap();
         assert_eq!(map.correlate(&id, Some(u64::MAX)), Ok(SiteMatch::DeclaredCandidate(&edge)));

@@ -6,10 +6,10 @@
 //! compiler map -- source and site keys -- AttoIndex snapshot
 //!
 //! These are comparisons of digests. They find a mix-up, not a forgery.
-use crate::native_actor_events::{hexadecimal, sha256, ActorEvents, ActorSites, KINDS};
+use crate::native_actor_events::{hexadecimal, sha256, ActorEventKind::*, ActorEvents, ActorSites, KINDS};
 use crate::{event_v1::id, summarize_v1};
 use serde_json::Value;
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorCapture {
@@ -60,6 +60,20 @@ pub fn actor_capture(log: &ActorEvents, recording: &[u8], instance: &str, receip
         }
         let _ = writeln!(rows, "{row}\t{unit}\t{site}");
     }
+    // A turn starts before the first statement of `receive`, and an actor ends and
+    // restarts between statements. So these events name the function. Its key is the
+    // compiler's: it is the front part of the key of each of its statements.
+    let mut receives = BTreeMap::new();
+    for key in &sites.keys {
+        let Some((function, _)) = key.rsplit_once("/site/") else { continue; };
+        let Some((unit, function)) = function.split_once("::") else { continue; };
+        let Some(name) = function.strip_suffix(".receive/1") else { continue; };
+        if log.actors.iter().any(|(actor, a)| *actor != 0 && a.name == name) && !receives.contains_key(name) {
+            let row = sites.keys.len() + receives.len();
+            receives.insert(name, row as u64);
+            let _ = writeln!(rows, "{row}\t{unit}\t{function}");
+        }
+    }
     // Everything that the other digests depend on.
     let build = sha256(format!("atto-actor-build-v1\n{}\n{}\n{manifest}\n{facts}\n{config}\n", sha256(receipt), sha256(map)).as_bytes());
     let artifact = &image.sha256;
@@ -73,7 +87,11 @@ pub fn actor_capture(log: &ActorEvents, recording: &[u8], instance: &str, receip
         let named = match event.actor { 0 => "main".into(), n => format!("{}-{n}", log.actors[&n].name) };
         let actor = if id(&named) { named } else { format!("actor-{}", event.actor) };
         let kind = KINDS.iter().find(|(_, kind)| *kind == event.kind).ok_or("unknown kind of event")?.0;
-        let site = event.site.map_or_else(|| "-".into(), |row| row.to_string());
+        let function = || match event.kind {
+            Receive | Restart | Stop | Cancel => receives.get(log.actors[&event.actor].name.as_str()).copied(),
+            _ => None,
+        };
+        let site = event.site.or_else(function).map_or_else(|| "-".into(), |row| row.to_string());
         let _ = writeln!(events, "atto-debug-event-v1\t{instance}\t{boot}\t{build}\t{artifact}\t{manifest}\t{probes}\t{}\t{actor}\t{}\t{kind}\t{site}",
             event.sequence, event.incarnation);
     }

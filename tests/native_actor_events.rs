@@ -13,6 +13,8 @@ const PRESSURE: &str = include_str!("fixtures/native-actor-events/pressure.tsv")
 const SLOTS: &str = include_str!("fixtures/native-actor-events/slots.tsv");
 const BREAKER: &str = include_str!("fixtures/native-actor-events/breaker.tsv");
 const BREAKER_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/breaker.map.json");
+const MAIN_FAILS: &str = include_str!("fixtures/native-actor-events/main-fails.tsv");
+const MAIN_FAILS_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/main-fails.map.json");
 const MAP: &str = include_str!("fixtures/native-actor-events/slots.map.json");
 const MAP_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/slots.map.json");
 
@@ -37,6 +39,8 @@ fn prints_what_the_actors_did() {
         (&["actors"], SLOTS, include_str!("fixtures/native-actor-events/slots.actors")),
         (&["actor-timeline", "--sites", MAP_PATH], SLOTS, include_str!("fixtures/native-actor-events/slots.timeline")),
         (&["actor-timeline", "--sites", BREAKER_MAP], BREAKER, include_str!("fixtures/native-actor-events/breaker.timeline")),
+        (&["actor-timeline", "--sites", MAIN_FAILS_MAP], MAIN_FAILS, include_str!("fixtures/native-actor-events/main-fails.timeline")),
+        (&["actors"], MAIN_FAILS, include_str!("fixtures/native-actor-events/main-fails.actors")),
     ] {
         assert_eq!(cli(args, input), (0, expected.into(), String::new()), "{args:?}");
     }
@@ -90,7 +94,7 @@ fn a_map_must_be_the_one_of_the_recording() {
 
 #[test]
 fn a_damaged_file_is_refused() {
-    for text in [FAMILY, FAILURES, PRESSURE, SLOTS, BREAKER] {
+    for text in [FAMILY, FAILURES, PRESSURE, SLOTS, BREAKER, MAIN_FAILS] {
         let lines: Vec<_> = text.lines().collect();
         let join = |lines: &[&str]| lines.join("\n") + "\n";
         assert!(!refused(&join(&lines)));
@@ -152,6 +156,19 @@ fn statements_need_a_list_and_a_call() {
     ] {
         assert!(SLOTS.contains(from), "{from:?}");
         assert!(refused(&SLOTS.replacen(from, to, 1)), "{to:?}");
+    }
+}
+
+#[test]
+fn main_fails_once_and_then_does_nothing() {
+    assert_eq!(read_actor_events(MAIN_FAILS.as_bytes()).unwrap().actors[&0].failures, 1);
+    for (from, to) in [
+        ("event\t3\t0\t1\t1\tsend\t1\t2\t4\t-", "event\t3\t0\t1\t1\tpanic_notice\t-\t-\t4\tthrow"),
+        ("event\t4\t0\t1\t1\tpanic_notice\t-\t-\t7\tdivision_by_zero", "event\t4\t0\t2\t1\trestart\t-\t-\t-\t-"),
+        ("event\t4\t0\t1\t1\tpanic_notice\t-\t-\t7\tdivision_by_zero", "event\t4\t0\t1\t1\tstop\t-\t-\t-\t-"),
+    ] {
+        assert!(MAIN_FAILS.contains(from), "{from:?}");
+        assert!(refused(&MAIN_FAILS.replacen(from, to, 1)), "{to:?}");
     }
 }
 

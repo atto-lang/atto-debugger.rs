@@ -245,8 +245,10 @@ impl Reading {
             return Err("the event cannot have a statement".into());
         }
         if reason.is_some() != (failed && site.is_some()) { return Err("a failure has both a statement and a reason, or none".into()); }
-        if id == 0 && peer.is_none() { return Err("main is no actor".into()); }
+        // main spawns, sends and fails. Everything else only happens to an actor.
+        if id == 0 && peer.is_none() && kind != PanicNotice { return Err("main is no actor".into()); }
         let before = self.last.insert(id, kind);
+        if id == 0 && before == Some(PanicNotice) { return Err("main had failed".into()); }
         if matches!(before, Some(Stop | Cancel)) { return Err("the actor had ended".into()); }
         let (complete, known) = (self.dropped == 0, self.actors[&id].dropped == 0 || before.is_some());
         let actor = self.actors.get_mut(&id).ok_or("the actor is not listed")?;

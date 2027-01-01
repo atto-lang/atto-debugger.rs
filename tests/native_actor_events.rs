@@ -1,12 +1,17 @@
-//! The reader of `atto-actor-events-v1`, on files that compiled programs wrote:
-//! guests of atto-source.llvm (family, pressure) and atto-source.cranelift (failures).
-use atto_debugger::{read_actor_events, ActorState};
+//! The reader of actor events, on files that compiled programs wrote: version 1
+//! from guests of atto-source.llvm (family, pressure) and atto-source.cranelift
+//! (failures), and version 2 from atto-source.cranelift, with its map (slots).
+use atto_debugger::{read_actor_events, ActorSites, ActorState};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 const FAMILY: &str = include_str!("fixtures/native-actor-events/family.tsv");
 const FAILURES: &str = include_str!("fixtures/native-actor-events/failures.tsv");
 const PRESSURE: &str = include_str!("fixtures/native-actor-events/pressure.tsv");
+
+const SLOTS: &str = include_str!("fixtures/native-actor-events/slots.tsv");
+const MAP: &str = include_str!("fixtures/native-actor-events/slots.map.json");
+const MAP_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/slots.map.json");
 
 fn cli(args: &[&str], input: &str) -> (i32, String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_atto-debugger"))
@@ -26,6 +31,8 @@ fn prints_what_the_actors_did() {
         (&["actors"], PRESSURE, include_str!("fixtures/native-actor-events/pressure.actors")),
         (&["actor-timeline"], FAILURES, include_str!("fixtures/native-actor-events/failures.timeline")),
         (&["actor-timeline", "4"], FAMILY, include_str!("fixtures/native-actor-events/family.timeline-4")),
+        (&["actors"], SLOTS, include_str!("fixtures/native-actor-events/slots.actors")),
+        (&["actor-timeline", "--sites", MAP_PATH], SLOTS, include_str!("fixtures/native-actor-events/slots.timeline")),
     ] {
         assert_eq!(cli(args, input), (0, expected.into(), String::new()), "{args:?}");
     }
@@ -37,7 +44,7 @@ fn a_failed_actor_leaves_a_message_behind() {
     let fragile = &log.actors[&1];
     assert_eq!((fragile.state, fragile.incarnation, fragile.failures, fragile.received, fragile.unreceived),
         (ActorState::Failed, 4, 4, 5, Some(1)));
-    assert!(log.timeline(None).unwrap().contains("send 5 to Fragile#1, never received\n"));
+    assert!(log.timeline(None, &[]).unwrap().contains("send 5 to Fragile#1, never received\n"));
 }
 
 #[test]
@@ -45,12 +52,41 @@ fn dropped_events_are_unknown_and_not_zero() {
     let log = read_actor_events(PRESSURE.as_bytes()).unwrap();
     assert!(log.actors[&0].dropped > 0 && log.actors[&1].dropped > 0);
     assert_eq!((log.actors[&1].spawned_by, log.actors[&1].unreceived), (None, None));
-    assert!(!log.timeline(None).unwrap().contains("never received"));
+    assert!(!log.timeline(None, &[]).unwrap().contains("never received"));
+}
+
+/// A slot is reserved before its actor is spawned, and takes messages already.
+#[test]
+fn a_reserved_actor_can_have_mail_before_it_is_spawned() {
+    let log = read_actor_events(SLOTS.as_bytes()).unwrap();
+    assert!(SLOTS.find("send\t1\t0").unwrap() < SLOTS.find("spawn\t1\t").unwrap());
+    assert_eq!((log.actors[&1].spawned_by, log.actors[&1].received), (Some(0), 1));
+    // But it runs only after that.
+    assert!(refused(&SLOTS.replacen("event\t1\t0\t1\t1\tspawn\t2\t-\t3", "event\t1\t2\t1\t1\treceive\t-\t0\t-", 1)));
+}
+
+#[test]
+fn a_map_must_be_the_one_of_the_recording() {
+    let log = read_actor_events(SLOTS.as_bytes()).unwrap();
+    let shown = |map: &str| log.timeline(None, &[ActorSites::read(map.as_bytes())?]);
+    assert!(shown(MAP).unwrap().contains("spawn Fan#1\tslots.atto:25:7\n"));
+    for (from, to) in [("\"line\":25", "\"line\":26"), ("main/0/site/3", "main/0/site/4"), ("sha256:f", "sha256:e")] {
+        assert!(MAP.contains(from), "{from}");
+        assert!(shown(&MAP.replacen(from, to, 1)).is_err(), "{to}");
+    }
+    assert!(ActorSites::read(b"{}").is_err() && ActorSites::read(&MAP.as_bytes()[1..]).is_err());
+    // Version 1 and a guest that says nothing have no statements.
+    let old = read_actor_events(FAMILY.as_bytes()).unwrap();
+    assert!(old.timeline(None, &[ActorSites::read(MAP.as_bytes()).unwrap()]).is_err());
+    // A row that the map does not have.
+    let row = SLOTS.replacen("spawn\t2\t-\t3", "spawn\t2\t-\t4", 1);
+    let log = read_actor_events(row.as_bytes()).unwrap();
+    assert!(log.timeline(None, &[ActorSites::read(MAP.as_bytes()).unwrap()]).is_err());
 }
 
 #[test]
 fn a_damaged_file_is_refused() {
-    for text in [FAMILY, FAILURES, PRESSURE] {
+    for text in [FAMILY, FAILURES, PRESSURE, SLOTS] {
         let lines: Vec<_> = text.lines().collect();
         let join = |lines: &[&str]| lines.join("\n") + "\n";
         assert!(!refused(&join(&lines)));
@@ -76,14 +112,15 @@ fn a_damaged_file_is_refused() {
 #[test]
 fn impossible_events_are_refused() {
     for (from, to) in [
-        ("actor-events-v1\n", "actor-events-v2\n"),
+        ("actor-events-v1\n", "actor-events-v2\n"), // has no statements
+        ("actor-events-v1\n", "actor-events-v3\n"),
         ("actor\t4\tChild\t3\t0", "actor\t4\tCh\u{1b}ild\t3\t0"),       // would reach the terminal
         ("actor\t4\tChild\t3\t0", "actor\t4\tChild\t4\t0"),
         ("actor\t0\tmain", "actor\t7\tmain"),
         ("event\t0\t", "event\t00\t"),
         ("event\t9\t1\t1", "event\t10\t1\t1"),                           // a gap, but nothing was dropped
         ("event\t9\t1\t1", "event\t9\t1\t2"),                            // another incarnation without a restart
-        ("1\tspawn\t4\t-", "1\tsend\t4\t9"),                             // the receiver does not exist yet
+        ("1\tspawn\t4\t-", "1\tsend\t4\t9"),                             // nobody spawned the actor
         ("1\tspawn\t4\t-", "1\tspawn\t1\t-"),                            // spawned twice
         ("1\tsend\t4\t0", "1\tsend\t4\t1"),                              // the same message twice
         ("event\t6\t4\t1\t1\treceive\t-\t0", "event\t6\t4\t1\t1\treceive\t-\t7"), // never sent
@@ -97,6 +134,20 @@ fn impossible_events_are_refused() {
 }
 
 #[test]
+fn statements_need_a_list_and_a_call() {
+    for (from, to) in [
+        ("receive\t-\t0\t-", "receive\t-\t0\t1"),
+        ("spawn\t2\t-\t3", "spawn\t2\t-"),
+        ("event\t0\t0\t1\t1\t", "event\t0\t0\t1\t2\t"),
+        ("image\t1\t7", "image\t1\tg"),
+        ("image\t1\t", "image\t2\t"),
+    ] {
+        assert!(SLOTS.contains(from), "{from:?}");
+        assert!(refused(&SLOTS.replacen(from, to, 1)), "{to:?}");
+    }
+}
+
+#[test]
 fn wrong_use_prints_no_partial_result() {
     let cut = &FAMILY[..FAMILY.len() - 1];
     for (args, input, code) in [
@@ -104,6 +155,9 @@ fn wrong_use_prints_no_partial_result() {
         (&["actor-timeline", "9"], FAMILY, 1),
         (&["actor-timeline", "Child"], FAMILY, 2),
         (&["actors", "4"], FAMILY, 2),
+        (&["actors", "--sites", MAP_PATH], SLOTS, 2),
+        (&["actor-timeline", "--sites"], SLOTS, 2),
+        (&["actor-timeline", "--sites", MAP_PATH], FAMILY, 1),
     ] {
         let (status, out, err) = cli(args, input);
         assert!(status == code && out.is_empty() && !err.is_empty(), "{args:?}");

@@ -1,0 +1,6 @@
+actors=3 events=12 dropped=0 complete=true
+actor	state	spawned_by	incarnation	sent	received	unreceived	refused	failures	dropped
+main	-	-	1	1	0	-	0	0	0
+Fan#1	stopped	main	1	2	1	0	0	0	0
+Sink#2	stopped	main	1	0	1	0	0	0	0
+Sink#3	stopped	main	1	0	1	0	0	0	0

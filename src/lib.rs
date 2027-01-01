@@ -21,7 +21,7 @@ mod launch_plan;
 pub use launch_plan::{launch_intent, LaunchIntent};
 
 mod native_actor_events;
-pub use native_actor_events::{read_actor_events, ActorEvent, ActorEventKind, ActorEvents, ActorState, RecordedActor};
+pub use native_actor_events::{read_actor_events, ActorEvent, ActorEventKind, ActorEvents, ActorSites, ActorState, RecordedActor};
 
 mod event_v1;
 pub use event_v1::{summarize_v1, BuildIdentity, EventSummary};

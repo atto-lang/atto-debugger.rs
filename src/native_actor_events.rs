@@ -1,12 +1,13 @@
-//! Reads `atto-actor-events-v1`: what the general actors of a native program did.
+//! Reads `atto-actor-events-v2` (and v1, which had no statements): what the general actors of a native program did.
 //! The shared runtime of atto-source.llvm and atto-source.cranelift writes it
 //! (its docs/ACTOR_EVENTS_V1.md). A file that breaks a promise of that format is
 //! refused as a whole. What a full buffer dropped is unknown here, never zero.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sha2::{Digest, Sha256};
 use std::io::{BufRead, Read};
 
-const VERSION: &str = "atto-actor-events-v1";
+const VERSIONS: [&str; 2] = ["atto-actor-events-v1", "atto-actor-events-v2"];
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +30,8 @@ pub struct ActorEvent {
     pub peer: Option<u64>,
     /// The number of the message in the receiver's mailbox.
     pub mail: Option<u64>,
+    /// The statement that spawned or sent, as a row of the image's list.
+    pub site: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,9 +67,43 @@ pub struct RecordedActor {
 pub struct ActorEvents {
     pub actors: BTreeMap<u64, RecordedActor>,
     pub events: Vec<ActorEvent>,
+    /// The digest that names the list of statements of an image.
+    pub images: BTreeMap<u64, String>,
     received: BTreeSet<(u64, u64)>,
 }
 
+/// The statements of a program, from the map that the compiler wrote with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorSites {
+    id: String,
+    /// `file:line:column` of each row.
+    places: Vec<String>,
+}
+
+impl ActorSites {
+    /// Reads the `MAP.json` of `emit-debug-nominal-object-v1`.
+    pub fn read(map: &[u8]) -> Result<Self, String> {
+        let map: serde_json::Value = serde_json::from_slice(map).map_err(|e| e.to_string())?;
+        let source = map["build"]["source_tree"].as_str().and_then(|s| s.strip_prefix("sha256:"))
+            .filter(|s| hexadecimal(s)).ok_or("no source digest")?;
+        let mut list = format!("atto-actor-sites-v1\n{source}\n");
+        let mut places = Vec::new();
+        for site in map["sites"].as_array().ok_or("no sites")? {
+            let text = |name: &str| site[name].as_str().filter(|s| !s.chars().any(char::is_control));
+            let (Some(key), Some(file), Some(line), Some(column)) =
+                (text("semantic_id"), text("file"), site["line"].as_u64(), site["column"].as_u64()) else {
+                return Err("a site has no key or position".into());
+            };
+            let _ = writeln!(list, "{key}\t{line}\t{column}");
+            places.push(format!("{file}:{line}:{column}"));
+        }
+        Ok(Self { id: format!("{:x}", Sha256::digest(list.as_bytes())), places })
+    }
+}
+
+fn hexadecimal(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 fn decimal(s: &str) -> Result<u64, String> {
     if s.is_empty() || (s.len() > 1 && s.starts_with('0')) || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("`{}` is no number", s.escape_debug()));
@@ -84,8 +121,9 @@ pub fn read_actor_events(reader: impl BufRead) -> Result<ActorEvents, String> {
     if text.len() as u64 > MAX_BYTES { return Err(format!("more than {MAX_BYTES} bytes")); }
     let body = text.strip_suffix('\n').ok_or("the file is not complete")?;
     let mut lines = body.split('\n').enumerate().map(|(n, line)| (n + 1, line));
-    if lines.next().map(|(_, line)| line) != Some(VERSION) { return Err(format!("line 1 is not `{VERSION}`")); }
-    let mut reading = Reading::default();
+    let version = lines.next().and_then(|(_, line)| VERSIONS.iter().position(|v| *v == line));
+    let version = version.ok_or("line 1 is not `atto-actor-events-v2`")?;
+    let mut reading = Reading { sited: version > 0, ..Reading::default() };
     for (number, line) in lines {
         reading.line(line).map_err(|e| format!("line {number}: {e}"))?;
     }
@@ -94,6 +132,9 @@ pub fn read_actor_events(reader: impl BufRead) -> Result<ActorEvents, String> {
 
 #[derive(Default)]
 struct Reading {
+    /// Version 2: images have lists and events have statements.
+    sited: bool,
+    images: BTreeMap<u64, String>,
     actors: BTreeMap<u64, RecordedActor>,
     /// Events that the `actor` lines announce and that have not come yet.
     missing: BTreeMap<u64, u64>,
@@ -112,10 +153,12 @@ impl Reading {
         let fields: Vec<_> = line.split('\t').collect();
         match fields.as_slice() {
             ["actor", id, name, kept, dropped] => self.actor(decimal(id)?, name, decimal(kept)?, decimal(dropped)?),
-            ["event", sequence, actor, incarnation, image, kind, peer, mail] => {
+            ["image", id, sites] if self.sited => self.image(decimal(id)?, sites),
+            ["event", sequence, actor, incarnation, image, kind, peer, mail, site @ ..] if site.len() == usize::from(self.sited) => {
                 let kind = KINDS.iter().find(|(name, _)| name == kind).ok_or("unknown kind of event")?.1;
                 self.event(ActorEvent { sequence: decimal(sequence)?, actor: decimal(actor)?,
-                    incarnation: decimal(incarnation)?, image: decimal(image)?, kind, peer: optional(peer)?, mail: optional(mail)? })
+                    incarnation: decimal(incarnation)?, image: decimal(image)?, kind, peer: optional(peer)?, mail: optional(mail)?,
+                    site: site.first().map_or(Ok(None), |site| optional(site))? })
             }
             ["end", count] => {
                 self.ended = true;
@@ -123,6 +166,12 @@ impl Reading {
             }
             _ => Err("expected an actor, an event or the end".into()),
         }
+    }
+
+    fn image(&mut self, id: u64, sites: &str) -> Result<(), String> {
+        if !self.actors.is_empty() || !hexadecimal(sites) { return Err("not the list of an image".into()); }
+        if self.images.insert(id, sites.into()).is_some() { return Err(format!("image {id} is listed twice")); }
+        Ok(())
     }
 
     fn actor(&mut self, id: u64, name: &str, kept: u64, dropped: u64) -> Result<(), String> {
@@ -139,7 +188,7 @@ impl Reading {
     }
 
     fn event(&mut self, event: ActorEvent) -> Result<(), String> {
-        let ActorEvent { sequence, actor: id, incarnation, kind, peer, mail, .. } = event;
+        let ActorEvent { sequence, actor: id, incarnation, image, kind, peer, mail, site } = event;
         // Without drops the numbers have no gaps; with them, no more than were dropped.
         let kept = self.events.len() as u64;
         if self.events.last().is_some_and(|last| last.sequence >= sequence) || sequence - kept.min(sequence) > self.dropped {
@@ -149,6 +198,9 @@ impl Reading {
         *left = left.checked_sub(1).ok_or("more events than the actor kept")?;
         if peer.is_some() != matches!(kind, Spawn | Send | MailboxPressure) || mail.is_some() != matches!(kind, Send | Receive) {
             return Err("the event has the wrong fields".into());
+        }
+        if site.is_some() && (peer.is_none() || !self.images.contains_key(&image)) {
+            return Err("the event cannot have a statement".into());
         }
         if id == 0 && peer.is_none() { return Err("main is no actor".into()); }
         let before = self.last.insert(id, kind);
@@ -172,10 +224,9 @@ impl Reading {
         }
         if let Some(peer) = peer {
             let other = self.actors.get_mut(&peer).filter(|_| peer != 0).ok_or("the other actor is not listed")?;
-            if kind == Spawn {
-                if peer == id || other.spawned_by.replace(id).is_some() { return Err("an actor is spawned once".into()); }
-            } else if complete && other.spawned_by.is_none() {
-                return Err("the receiver was not spawned yet".into());
+            // A message may be waiting in a reserved slot before its actor is spawned.
+            if kind == Spawn && (peer == id || other.spawned_by.replace(id).is_some()) {
+                return Err("an actor is spawned once".into());
             }
         }
         match (kind, mail) {
@@ -197,7 +248,7 @@ impl Reading {
             let waiting = self.sent.difference(&self.received).fold(BTreeMap::new(), |mut all, (actor, _)| { *all.entry(*actor).or_insert(0) += 1; all });
             for (id, actor) in &mut self.actors { actor.unreceived = Some(waiting.get(id).copied().unwrap_or(0)); }
         }
-        Ok(ActorEvents { actors: self.actors, events: self.events, received: self.received })
+        Ok(ActorEvents { actors: self.actors, events: self.events, images: self.images, received: self.received })
     }
 }
 
@@ -233,7 +284,11 @@ impl ActorEvents {
     }
 
     /// The events in order. With `only`, what this actor did and what others did to it.
-    pub fn timeline(&self, only: Option<u64>) -> Result<String, String> {
+    /// With `sites`, where the program spawned and sent.
+    pub fn timeline(&self, only: Option<u64>, sites: &[ActorSites]) -> Result<String, String> {
+        if sites.iter().any(|list| !self.images.values().any(|id| *id == list.id)) {
+            return Err("a map belongs to another program than this recording".into());
+        }
         if let Some(id) = only.filter(|id| !self.actors.contains_key(id)) { return Err(format!("no actor {id}")); }
         let mut out = String::new();
         for (id, a) in &self.actors {
@@ -258,7 +313,15 @@ impl ActorEvents {
                 Cancel => "cancelled".into(),
             };
             let image = if e.image == 1 { String::new() } else { format!(" (image {})", e.image) };
-            let _ = writeln!(out, "{}\t{}\t{what}{image}", e.sequence, self.label(e.actor));
+            let list = self.images.get(&e.image).and_then(|id| sites.iter().find(|list| list.id == *id));
+            let place = match (list, e.site) {
+                (Some(list), Some(row)) => {
+                    let place = usize::try_from(row).ok().and_then(|row| list.places.get(row));
+                    format!("\t{}", place.ok_or("an event has a statement that the map does not have")?)
+                }
+                _ => String::new(),
+            };
+            let _ = writeln!(out, "{}\t{}\t{what}{image}{place}", e.sequence, self.label(e.actor));
         }
         Ok(out)
     }

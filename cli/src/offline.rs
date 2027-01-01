@@ -1,8 +1,8 @@
 //! Offline CLI adapter. All parsing lives in the shared library.
-use atto_debugger::{read_actor_events, summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
+use atto_debugger::{read_actor_events, ActorSites, summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
 use std::io;
 
-const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  actors < actor-events.tsv\n  actor-timeline [ACTOR] < actor-events.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nOptional sqlite-store commands: ingest-v1 DB < capture.tsv; timeline DB INSTANCE BOOT ACTOR INCARNATION AFTER_OR_DASH LIMIT\nNo live attachment or listener is implemented.\n";
+const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  actors < actor-events.tsv\n  actor-timeline [ACTOR] [--sites MAP.json]... < actor-events.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nOptional sqlite-store commands: ingest-v1 DB < capture.tsv; timeline DB INSTANCE BOOT ACTOR INCARNATION AFTER_OR_DASH LIMIT\nNo live attachment or listener is implemented.\n";
 
 fn main() {
     let args = match std::env::args_os()
@@ -39,19 +39,9 @@ fn main() {
         return;
     }
     if matches!(args.first().map(String::as_str), Some("actors" | "actor-timeline")) {
-        let only = match &args[1..] {
-            [] => None,
-            [id] if args[0] == "actor-timeline" => match id.parse::<u64>() {
-                Ok(id) => Some(id),
-                Err(_) => { eprintln!("expected the number of an actor: `2` for Worker#2, `0` for main"); std::process::exit(2); }
-            },
-            _ => { eprintln!("usage: atto-debugger actors < FILE | atto-debugger actor-timeline [ACTOR] < FILE"); std::process::exit(2); }
-        };
-        let text = read_actor_events(io::stdin().lock())
-            .and_then(|log| if args[0] == "actors" { Ok(log.table()) } else { log.timeline(only) });
-        match text {
+        match actor_command(&args) {
             Ok(text) => print!("{text}"),
-            Err(e) => { eprintln!("invalid actor events: {e}"); std::process::exit(1); }
+            Err((code, e)) => { eprintln!("{e}"); std::process::exit(code); }
         }
         return;
     }
@@ -100,6 +90,26 @@ fn main() {
     }
 }
 
+/// What to print, or the exit status and why.
+fn actor_command(args: &[String]) -> Result<String, (i32, String)> {
+    const USAGE: &str = "usage: atto-debugger actors < FILE | atto-debugger actor-timeline [ACTOR] [--sites MAP.json]... < FILE";
+    let timeline = args[0] == "actor-timeline";
+    let (mut only, mut sites) = (None, Vec::new());
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        if timeline && arg == "--sites" {
+            let path = rest.next().ok_or((2, USAGE.to_string()))?;
+            let map = std::fs::read(path).map_err(|e| (1, format!("{path}: {e}")))?;
+            sites.push(ActorSites::read(&map).map_err(|e| (1, format!("{path} is no map: {e}")))?);
+        } else if timeline && only.is_none() && !arg.starts_with('-') {
+            only = Some(arg.parse().map_err(|_| (2, "expected the number of an actor: `2` for Worker#2, `0` for main".to_string()))?);
+        } else {
+            return Err((2, USAGE.into()));
+        }
+    }
+    let log = read_actor_events(io::stdin().lock()).map_err(|e| (1, format!("invalid actor events: {e}")))?;
+    if timeline { log.timeline(only, &sites).map_err(|e| (1, e)) } else { Ok(log.table()) }
+}
 
 #[cfg(feature = "sqlite-store")]
 fn storage_command(args: &[String]) -> Result<(), String> {

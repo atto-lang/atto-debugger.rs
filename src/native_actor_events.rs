@@ -14,7 +14,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub enum ActorEventKind { Spawn, Send, Receive, PanicNotice, Restart, Stop, Cancel, MailboxPressure }
 use ActorEventKind::*;
 
-const KINDS: [(&str, ActorEventKind); 8] = [("spawn", Spawn), ("send", Send), ("receive", Receive),
+pub(crate) const KINDS: [(&str, ActorEventKind); 8] = [("spawn", Spawn), ("send", Send), ("receive", Receive),
     ("panic_notice", PanicNotice), ("restart", Restart), ("stop", Stop), ("cancel", Cancel),
     ("mailbox_pressure", MailboxPressure)];
 
@@ -67,15 +67,28 @@ pub struct RecordedActor {
 pub struct ActorEvents {
     pub actors: BTreeMap<u64, RecordedActor>,
     pub events: Vec<ActorEvent>,
-    /// The digest that names the list of statements of an image.
-    pub images: BTreeMap<u64, String>,
+    /// The code that ran. Version 1 does not say.
+    pub images: BTreeMap<u64, CodeImage>,
     received: BTreeSet<(u64, u64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeImage {
+    /// The digest of the program's file, or of the file of a later version.
+    pub sha256: String,
+    /// The digest that names its list of statements, if it has one.
+    pub sites: Option<String>,
 }
 
 /// The statements of a program, from the map that the compiler wrote with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActorSites {
-    id: String,
+    pub(crate) id: String,
+    /// The digests of the source and of the object that the compiler wrote.
+    pub(crate) source: String,
+    pub(crate) object: Option<String>,
+    /// The key of each row.
+    pub(crate) keys: Vec<String>,
     /// `file:line:column` of each row.
     places: Vec<String>,
 }
@@ -87,7 +100,7 @@ impl ActorSites {
         let source = map["build"]["source_tree"].as_str().and_then(|s| s.strip_prefix("sha256:"))
             .filter(|s| hexadecimal(s)).ok_or("no source digest")?;
         let mut list = format!("atto-actor-sites-v1\n{source}\n");
-        let mut places = Vec::new();
+        let (mut keys, mut places) = (Vec::new(), Vec::new());
         for site in map["sites"].as_array().ok_or("no sites")? {
             let text = |name: &str| site[name].as_str().filter(|s| !s.chars().any(char::is_control));
             let (Some(key), Some(file), Some(line), Some(column)) =
@@ -95,13 +108,16 @@ impl ActorSites {
                 return Err("a site has no key or position".into());
             };
             let _ = writeln!(list, "{key}\t{line}\t{column}");
+            keys.push(key.to_string());
             places.push(format!("{file}:{line}:{column}"));
         }
-        Ok(Self { id: format!("{:x}", Sha256::digest(list.as_bytes())), places })
+        let object = map["build"]["artifact_sha256"].as_str().filter(|s| hexadecimal(s)).map(String::from);
+        Ok(Self { id: sha256(list.as_bytes()), source: source.into(), object, keys, places })
     }
 }
 
-fn hexadecimal(s: &str) -> bool {
+pub(crate) fn sha256(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+pub(crate) fn hexadecimal(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn decimal(s: &str) -> Result<u64, String> {
@@ -134,7 +150,7 @@ pub fn read_actor_events(reader: impl BufRead) -> Result<ActorEvents, String> {
 struct Reading {
     /// Version 2: images have lists and events have statements.
     sited: bool,
-    images: BTreeMap<u64, String>,
+    images: BTreeMap<u64, CodeImage>,
     actors: BTreeMap<u64, RecordedActor>,
     /// Events that the `actor` lines announce and that have not come yet.
     missing: BTreeMap<u64, u64>,
@@ -153,7 +169,7 @@ impl Reading {
         let fields: Vec<_> = line.split('\t').collect();
         match fields.as_slice() {
             ["actor", id, name, kept, dropped] => self.actor(decimal(id)?, name, decimal(kept)?, decimal(dropped)?),
-            ["image", id, sites] if self.sited => self.image(decimal(id)?, sites),
+            ["image", id, sha256, sites] if self.sited => self.image(decimal(id)?, sha256, sites),
             ["event", sequence, actor, incarnation, image, kind, peer, mail, site @ ..] if site.len() == usize::from(self.sited) => {
                 let kind = KINDS.iter().find(|(name, _)| name == kind).ok_or("unknown kind of event")?.1;
                 self.event(ActorEvent { sequence: decimal(sequence)?, actor: decimal(actor)?,
@@ -168,9 +184,10 @@ impl Reading {
         }
     }
 
-    fn image(&mut self, id: u64, sites: &str) -> Result<(), String> {
-        if !self.actors.is_empty() || !hexadecimal(sites) { return Err("not the list of an image".into()); }
-        if self.images.insert(id, sites.into()).is_some() { return Err(format!("image {id} is listed twice")); }
+    fn image(&mut self, id: u64, sha256: &str, sites: &str) -> Result<(), String> {
+        if !self.actors.is_empty() || !hexadecimal(sha256) || !(sites == "-" || hexadecimal(sites)) { return Err("not a code image".into()); }
+        let sites = (sites != "-").then(|| sites.into());
+        if self.images.insert(id, CodeImage { sha256: sha256.into(), sites }).is_some() { return Err(format!("image {id} is listed twice")); }
         Ok(())
     }
 
@@ -199,7 +216,9 @@ impl Reading {
         if peer.is_some() != matches!(kind, Spawn | Send | MailboxPressure) || mail.is_some() != matches!(kind, Send | Receive) {
             return Err("the event has the wrong fields".into());
         }
-        if site.is_some() && (peer.is_none() || !self.images.contains_key(&image)) {
+        let code = self.images.get(&image);
+        if self.sited && code.is_none() { return Err("the code image is not listed".into()); }
+        if site.is_some() && (peer.is_none() || code.is_none_or(|code| code.sites.is_none())) {
             return Err("the event cannot have a statement".into());
         }
         if id == 0 && peer.is_none() { return Err("main is no actor".into()); }
@@ -286,7 +305,7 @@ impl ActorEvents {
     /// The events in order. With `only`, what this actor did and what others did to it.
     /// With `sites`, where the program spawned and sent.
     pub fn timeline(&self, only: Option<u64>, sites: &[ActorSites]) -> Result<String, String> {
-        if sites.iter().any(|list| !self.images.values().any(|id| *id == list.id)) {
+        if sites.iter().any(|list| !self.images.values().any(|image| image.sites.as_ref() == Some(&list.id))) {
             return Err("a map belongs to another program than this recording".into());
         }
         if let Some(id) = only.filter(|id| !self.actors.contains_key(id)) { return Err(format!("no actor {id}")); }
@@ -313,7 +332,7 @@ impl ActorEvents {
                 Cancel => "cancelled".into(),
             };
             let image = if e.image == 1 { String::new() } else { format!(" (image {})", e.image) };
-            let list = self.images.get(&e.image).and_then(|id| sites.iter().find(|list| list.id == *id));
+            let list = self.images.get(&e.image).and_then(|image| sites.iter().find(|list| Some(&list.id) == image.sites.as_ref()));
             let place = match (list, e.site) {
                 (Some(list), Some(row)) => {
                     let place = usize::try_from(row).ok().and_then(|row| list.places.get(row));

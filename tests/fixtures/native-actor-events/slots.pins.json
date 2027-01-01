@@ -1,0 +1,32 @@
+{
+  "config_sha256": "c66da9216c2448ae2a1f8ca0320648da6ad31a2361000202a74b3c766676b18e",
+  "facts_sha256": "1758a76309654c9983251b26995cfe488db110c5a5172d5a1d9a655a44618811",
+  "manifest_sha256": "71f23a7ad47ef2084200f337fb58ad7acaa9fd0f512a4e0f751265a20bd6ff73",
+  "schema": "atto-index-site-pins-v1",
+  "units": {
+    "slots.atto": {
+      "sites": [
+        "slots.atto::Fan.init/1/site/0",
+        "slots.atto::Fan.init/1/site/1",
+        "slots.atto::Fan.init/1/site/2",
+        "slots.atto::Fan.receive/1/site/0",
+        "slots.atto::Fan.receive/1/site/1",
+        "slots.atto::Fan.receive/1/site/2",
+        "slots.atto::Sink.receive/1/site/0",
+        "slots.atto::Sink.receive/1/site/1",
+        "slots.atto::main/0/site/0",
+        "slots.atto::main/0/site/1",
+        "slots.atto::main/0/site/2",
+        "slots.atto::main/0/site/3",
+        "slots.atto::main/0/site/4",
+        "slots.atto::sinks/1/site/0",
+        "slots.atto::sinks/1/site/1",
+        "slots.atto::sinks/1/site/2",
+        "slots.atto::sinks/1/site/3",
+        "slots.atto::sinks/1/site/4",
+        "slots.atto::sinks/1/site/5"
+      ],
+      "source_sha256": "f263851b4d5c29a66b2bb02e81184f281692c7b4b5168bab934b53660e967a4d"
+    }
+  }
+}

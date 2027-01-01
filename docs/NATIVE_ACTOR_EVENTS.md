@@ -45,6 +45,30 @@ The recording names the map it needs by digest. A map of another program, or one
 that was changed, is refused. After a hot upgrade, give one `--sites` for each
 version. atto-source.llvm does not compile such programs yet.
 
+## The exact build, and AttoIndex
+
+A recording names the file of the program by digest. `actor-capture` uses that to
+turn it into [atto-debug-event-v1](EVENT_V1.md), where every event names its
+build, and into the map from its probes to the sites of an
+[AttoIndex](https://github.com/atto-lang/atto-index.rs):
+
+```
+atto-index update . --attoc orescranelift          # the compiler that built the program
+atto-index site-pins failures.atto > pins.json
+atto-debugger actor-capture NAME OUT/build-receipt.json sites.json pins.json probes.tsv \
+  < events.tsv > capture.tsv
+```
+
+`NAME` is yours: it tells instances of the program apart. One run is one boot. In
+`probes.tsv`, each row is a probe number, the file and the site key, which
+AttoIndex and AttoCoverage use too.
+
+It writes nothing unless everything belongs together: the recording and the
+program of the build receipt, the receipt and the object of the compiler's map, the
+map and the statements of the recording, and the index and the source of the map.
+Every site must be in the index. A recording with a hot upgrade is refused,
+because an event stream has one build. The limit is 10,000 events and 1 MiB.
+
 ## Reading the output
 
 - An actor is shown as `NAME#NUMBER`. `main` stands for everything that is no
@@ -60,6 +84,4 @@ repeated line, a message that was received before it was sent, an actor that
 runs before its spawn or continues after its end. This finds damaged files. It does not prove who wrote
 a file.
 
-The format is defined in atto-source.llvm, `docs/ACTOR_EVENTS_V1.md`. It is not
-[atto-debug-event-v1](EVENT_V1.md), which also names the exact build. Joining
-both needs the build's digests in the recording.
+The format is defined in atto-source.llvm, `docs/ACTOR_EVENTS_V1.md`.

@@ -1,8 +1,8 @@
 //! Offline CLI adapter. All parsing lives in the shared library.
-use atto_debugger::{read_actor_events, ActorSites, summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
+use atto_debugger::{actor_capture, read_actor_events, ActorSites, summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
 use std::io;
 
-const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  actors < actor-events.tsv\n  actor-timeline [ACTOR] [--sites MAP.json]... < actor-events.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nOptional sqlite-store commands: ingest-v1 DB < capture.tsv; timeline DB INSTANCE BOOT ACTOR INCARNATION AFTER_OR_DASH LIMIT\nNo live attachment or listener is implemented.\n";
+const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  actors < actor-events.tsv\n  actor-timeline [ACTOR] [--sites MAP.json]... < actor-events.tsv\n  actor-capture INSTANCE RECEIPT.json MAP.json PINS.json NEW_PROBE_MAP < actor-events.tsv > capture.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nOptional sqlite-store commands: ingest-v1 DB < capture.tsv; timeline DB INSTANCE BOOT ACTOR INCARNATION AFTER_OR_DASH LIMIT\nNo live attachment or listener is implemented.\n";
 
 fn main() {
     let args = match std::env::args_os()
@@ -38,8 +38,8 @@ fn main() {
         }
         return;
     }
-    if matches!(args.first().map(String::as_str), Some("actors" | "actor-timeline")) {
-        match actor_command(&args) {
+    if matches!(args.first().map(String::as_str), Some("actors" | "actor-timeline" | "actor-capture")) {
+        match if args[0] == "actor-capture" { capture_command(&args[1..]) } else { actor_command(&args) } {
             Ok(text) => print!("{text}"),
             Err((code, e)) => { eprintln!("{e}"); std::process::exit(code); }
         }
@@ -109,6 +109,21 @@ fn actor_command(args: &[String]) -> Result<String, (i32, String)> {
     }
     let log = read_actor_events(io::stdin().lock()).map_err(|e| (1, format!("invalid actor events: {e}")))?;
     if timeline { log.timeline(only, &sites).map_err(|e| (1, e)) } else { Ok(log.table()) }
+}
+
+/// Names the build and the AttoIndex sites of a recording.
+fn capture_command(args: &[String]) -> Result<String, (i32, String)> {
+    let [instance, receipt, map, pins, out] = args else {
+        return Err((2, "usage: atto-debugger actor-capture INSTANCE build-receipt.json MAP.json PINS.json NEW_PROBE_MAP < FILE".into()));
+    };
+    let read = |path: &String| std::fs::read(path).map_err(|e| (1, format!("{path}: {e}")));
+    let mut recording = Vec::new();
+    io::Read::read_to_end(&mut io::stdin().lock(), &mut recording).map_err(|e| (1, e.to_string()))?;
+    let log = read_actor_events(recording.as_slice()).map_err(|e| (1, format!("invalid actor events: {e}")))?;
+    let capture = actor_capture(&log, &recording, instance, &read(receipt)?, &read(map)?, &read(pins)?).map_err(|e| (1, e))?;
+    std::fs::File::create_new(out).and_then(|mut file| io::Write::write_all(&mut file, capture.probe_map.as_bytes()))
+        .map_err(|e| (1, format!("{out}: {e}")))?;
+    Ok(capture.events)
 }
 
 #[cfg(feature = "sqlite-store")]

@@ -29,7 +29,7 @@ The end of a timeline of an actor that fails on its fifth message:
 ## Source positions
 
 Both compilers can compile a program so that the recording says which statement
-spawned or sent:
+spawned or sent, and atto-source.cranelift also which one failed, and why:
 
 ```
 # atto-source.llvm
@@ -43,6 +43,7 @@ atto-debugger actor-timeline --sites sites.json < events.tsv
 
 ```
 6	main	send 5 to Fragile#1, never received	failures.atto:16:50
+25	Fragile#1	failed: panic!	failures.atto:10:25
 ```
 
 The recording names the map it needs by digest. A map of another program, or one
@@ -82,7 +83,12 @@ because an event stream has one build. The limit is 10,000 events and 1 MiB.
   general actor.
 - Each actor keeps only its last 256 events. If some were dropped, `7+` means at
   least 7 and `?` means unknown. `complete=true` means that nothing was dropped.
-- `failed` does not say why. The runtime does not know it yet.
+- `failed` names a reason and a statement if atto-source.cranelift compiled the
+  program for debugging: `uncaught throw!`, `uncaught raise!`, `panic!`,
+  `integer overflow`, `division by zero`, `shift count out of range`,
+  `index out of bounds`, or `unclassified`, such as calls that are nested too
+  deeply. It is where the failure began, also in a function that the actor
+  called. Otherwise nobody noted it. Failures in `main` are not recorded.
 - An actor can have mail before its `spawn`: a reserved slot takes messages.
 - `(image 2)` follows an event of an actor that ran a newer version of its code.
 

@@ -1,0 +1,86 @@
+atto-actor-events-v3
+image	1	a14978fd5717a3c480340884dfcedd75141d91842911d8b542250aaf24476740	0b35c34193889ebb3afef3e37b400cb77c76142b8169847c50bd2b66c98fe49b
+actor	0	main	24	0
+actor	1	Breaker	2	0
+actor	2	Breaker	4	0
+actor	3	Breaker	4	0
+actor	4	Breaker	4	0
+actor	5	Breaker	4	0
+actor	6	Breaker	4	0
+actor	7	Breaker	4	0
+actor	8	Breaker	4	0
+actor	9	Breaker	4	0
+actor	10	Breaker	4	0
+actor	11	Breaker	4	0
+actor	12	Breaker	4	0
+event	0	0	1	1	spawn	1	-	38	-
+event	1	0	1	1	send	1	0	39	-
+event	2	0	1	1	spawn	2	-	38	-
+event	3	0	1	1	send	2	0	39	-
+event	4	0	1	1	spawn	3	-	38	-
+event	5	0	1	1	send	3	0	39	-
+event	6	0	1	1	spawn	4	-	38	-
+event	7	0	1	1	send	4	0	39	-
+event	8	0	1	1	spawn	5	-	38	-
+event	9	0	1	1	send	5	0	39	-
+event	10	0	1	1	spawn	6	-	38	-
+event	11	0	1	1	send	6	0	39	-
+event	12	0	1	1	spawn	7	-	38	-
+event	13	0	1	1	send	7	0	39	-
+event	14	0	1	1	spawn	8	-	38	-
+event	15	0	1	1	send	8	0	39	-
+event	16	0	1	1	spawn	9	-	38	-
+event	17	0	1	1	send	9	0	39	-
+event	18	0	1	1	spawn	10	-	38	-
+event	19	0	1	1	send	10	0	39	-
+event	20	0	1	1	spawn	11	-	38	-
+event	21	0	1	1	send	11	0	39	-
+event	22	0	1	1	spawn	12	-	38	-
+event	23	0	1	1	send	12	0	39	-
+event	24	1	1	1	receive	-	0	-	-
+event	25	2	1	1	receive	-	0	-	-
+event	26	2	1	1	panic_notice	-	-	16	panic
+event	27	2	2	1	restart	-	-	-	-
+event	28	3	1	1	receive	-	0	-	-
+event	29	3	1	1	panic_notice	-	-	35	division_by_zero
+event	30	3	2	1	restart	-	-	-	-
+event	31	4	1	1	receive	-	0	-	-
+event	32	4	1	1	panic_notice	-	-	44	throw
+event	33	4	2	1	restart	-	-	-	-
+event	34	5	1	1	receive	-	0	-	-
+event	35	5	1	1	panic_notice	-	-	32	raise
+event	36	5	2	1	restart	-	-	-	-
+event	37	6	1	1	receive	-	0	-	-
+event	38	6	1	1	panic_notice	-	-	42	out_of_bounds
+event	39	6	2	1	restart	-	-	-	-
+event	40	7	1	1	receive	-	0	-	-
+event	41	7	1	1	panic_notice	-	-	0	overflow
+event	42	7	2	1	restart	-	-	-	-
+event	43	8	1	1	receive	-	0	-	-
+event	44	8	1	1	panic_notice	-	-	11	shift_count
+event	45	8	2	1	restart	-	-	-	-
+event	46	9	1	1	receive	-	0	-	-
+event	47	9	1	1	panic_notice	-	-	15	division_by_zero
+event	48	9	2	1	restart	-	-	-	-
+event	49	10	1	1	receive	-	0	-	-
+event	50	10	1	1	panic_notice	-	-	3	division_by_zero
+event	51	10	2	1	restart	-	-	-	-
+event	52	11	1	1	receive	-	0	-	-
+event	53	11	1	1	panic_notice	-	-	34	other
+event	54	11	2	1	restart	-	-	-	-
+event	55	12	1	1	receive	-	0	-	-
+event	56	12	1	1	panic_notice	-	-	25	out_of_bounds
+event	57	12	2	1	restart	-	-	-	-
+event	58	12	2	1	stop	-	-	-	-
+event	59	11	2	1	stop	-	-	-	-
+event	60	10	2	1	stop	-	-	-	-
+event	61	9	2	1	stop	-	-	-	-
+event	62	8	2	1	stop	-	-	-	-
+event	63	7	2	1	stop	-	-	-	-
+event	64	6	2	1	stop	-	-	-	-
+event	65	5	2	1	stop	-	-	-	-
+event	66	4	2	1	stop	-	-	-	-
+event	67	3	2	1	stop	-	-	-	-
+event	68	2	2	1	stop	-	-	-	-
+event	69	1	1	1	stop	-	-	-	-
+end	70

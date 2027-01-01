@@ -3,6 +3,8 @@
 //! running process (patches, JIT switch) exist only with `--allow-mutation`,
 //! and even then can only apply verified, bounded, expiring probe patches.
 
+mod strict_json;
+
 use crate::commands;
 use crate::fleet::{Fleet, Rollout};
 use crate::ops;
@@ -12,7 +14,15 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::time::Duration;
 
+#[derive(PartialEq, Eq)]
+enum Phase {
+    New,
+    Negotiated,
+    Ready,
+}
+
 pub struct Server {
+    phase: Phase,
     fleet: Fleet,
     allow_mutation: bool,
     cursors: HashMap<String, u64>,
@@ -23,7 +33,7 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 }
 
 impl Server {
-    pub fn new(fleet: Fleet, allow_mutation: bool) -> Self { Self { fleet, allow_mutation, cursors: HashMap::new() } }
+    pub fn new(fleet: Fleet, allow_mutation: bool) -> Self { Self { phase: Phase::New, fleet, allow_mutation, cursors: HashMap::new() } }
 
     fn tools(&self) -> Vec<Value> {
         let mut t = vec![
@@ -154,9 +164,52 @@ impl Server {
     pub fn handle(&mut self, msg: &Value) -> Option<Value> {
         let id = msg.get("id").cloned();
         let method = msg["method"].as_str().unwrap_or("");
+        let error = |id: Value, code: i64, message: &str| {
+            Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}))
+        };
+        if msg["jsonrpc"] != "2.0" || method.is_empty()
+            || msg.get("error").is_some() || msg.get("result").is_some()
+            || id.as_ref().is_some_and(|v| !(v.is_string() || v.is_i64() || v.is_u64()))
+        {
+            return error(Value::Null, -32600, "invalid request");
+        }
+        // Decide notification handling before any fleet operation.
+        let Some(id) = id else {
+            if method == "notifications/initialized" && self.phase == Phase::Negotiated
+                && msg.get("params").is_none_or(|p| p.as_object().is_some_and(|obj| {
+                    obj.iter().all(|(k, v)| k == "_meta" && v.is_object())
+                }))
+            {
+                self.phase = Phase::Ready;
+            }
+            return None;
+        };
+        if msg.get("params").is_some_and(|p| !p.is_object()) {
+            return error(id, -32602, "invalid parameters");
+        }
+        if method == "initialize" {
+            if self.phase != Phase::New {
+                return error(id, -32600, "already initialized");
+            }
+            let params = &msg["params"];
+            if !params["capabilities"].is_object()
+                || [ &params["protocolVersion"], &params["clientInfo"]["name"],
+                     &params["clientInfo"]["version"] ].iter()
+                    .any(|v| v.as_str().is_none_or(str::is_empty))
+            {
+                return error(id, -32602, "invalid initialization parameters");
+            }
+            self.phase = Phase::Negotiated;
+        } else if method != "ping" && self.phase != Phase::Ready {
+            return error(id, -32002, "session not initialized");
+        }
         let result = match method {
             "initialize" => Ok(json!({
-                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "protocolVersion": match msg["params"]["protocolVersion"].as_str() {
+                    Some("2024-11-05") => "2024-11-05",
+                    Some("2025-03-26") => "2025-03-26",
+                    _ => "2025-06-18",
+                },
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "atto-debug", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Live debugger for Atto runtimes. Start with debug_info and debug_sites; probe expressions can only read declared site fields and request context."
@@ -166,6 +219,9 @@ impl Server {
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
                 let args = msg["params"].get("arguments").cloned().unwrap_or(json!({}));
+                if name.is_empty() || !args.is_object() {
+                    return error(id, -32602, "invalid tool parameters");
+                }
                 Ok(match self.call(name, &args) {
                     Ok(v) => {
                         // A rolled-back or refused rollout is a failed tool call even though the server worked.
@@ -179,7 +235,6 @@ impl Server {
             m if m.starts_with("notifications/") => return None,
             m => Err(json!({"code": -32601, "message": format!("method not found: {m}")})),
         };
-        let id = id?;
         Some(match result {
             Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
             Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
@@ -192,14 +247,13 @@ impl Server {
         fleet.lines_with_heartbeat(input, |f, line| {
             if line.trim().is_empty() { return true; }
             std::mem::swap(&mut self.fleet, f);
-            let reply = match serde_json::from_str::<Value>(&line) {
+            let reply = match strict_json::parse(&line) {
                 Ok(msg) => self.handle(&msg),
                 Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}})),
             };
             std::mem::swap(&mut self.fleet, f);
             if let Some(r) = reply {
-                let _ = writeln!(out, "{r}");
-                let _ = out.flush();
+                return writeln!(out, "{r}").and_then(|_| out.flush()).is_ok();
             }
             true
         });
@@ -247,11 +301,32 @@ mod tests {
     }
 
     #[test]
+    fn tool_dispatch_requires_ready_session_and_id() {
+        let mut server = Server::new(Fleet { members: Vec::new() }, true);
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        assert!(server.handle(&ready).is_none());
+        assert_eq!(server.handle(&call).unwrap()["error"]["code"], -32002);
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }});
+        assert!(server.handle(&init).unwrap()["result"].is_object());
+        assert!(server.handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized",
+            "params":{"_meta":false}})).is_none());
+        assert_eq!(server.handle(&call).unwrap()["error"]["code"], -32002);
+        assert!(server.handle(&ready).is_none());
+        assert!(server.handle(&call).unwrap()["result"]["tools"].is_array());
+        assert!(server.handle(&json!({"jsonrpc":"2.0","method":"tools/call",
+            "params":{"name":"debug_info"}})).is_none());
+        assert_eq!(server.handle(&init).unwrap()["error"]["code"], -32600);
+    }
+
+    #[test]
     fn initialize_echoes_supported_protocol_versions() {
-        let mut server = Server::new(Fleet { members: Vec::new() }, false);
         for version in ["2025-06-18", "2024-11-05"] {
+            let mut server = Server::new(Fleet { members: Vec::new() }, false);
             let reply = server
-                .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": version}}))
+                .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": version, "capabilities":{}, "clientInfo":{"name":"test","version":"1"}}}))
                 .unwrap();
             assert_eq!(reply["result"]["protocolVersion"], version);
         }

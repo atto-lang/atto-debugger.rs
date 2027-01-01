@@ -1,8 +1,8 @@
 //! Offline CLI adapter. All parsing lives in the shared library.
-use atto_debugger::{summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
+use atto_debugger::{read_actor_events, summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
 use std::io;
 
-const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nOptional sqlite-store commands: ingest-v1 DB < capture.tsv; timeline DB INSTANCE BOOT ACTOR INCARNATION AFTER_OR_DASH LIMIT\nNo live attachment or listener is implemented.\n";
+const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  actors < actor-events.tsv\n  actor-timeline [ACTOR] < actor-events.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nOptional sqlite-store commands: ingest-v1 DB < capture.tsv; timeline DB INSTANCE BOOT ACTOR INCARNATION AFTER_OR_DASH LIMIT\nNo live attachment or listener is implemented.\n";
 
 fn main() {
     let args = match std::env::args_os()
@@ -35,6 +35,23 @@ fn main() {
         match check_space_turns(io::stdin().lock()) {
             Ok(n) => println!("declared_completed_turns={n} exclusive_in_observed_trace=true provenance=unverified completeness=unknown guest_parity_certified=false"),
             Err(e) => { eprintln!("invalid trace: {e}"); std::process::exit(1); }
+        }
+        return;
+    }
+    if matches!(args.first().map(String::as_str), Some("actors" | "actor-timeline")) {
+        let only = match &args[1..] {
+            [] => None,
+            [id] if args[0] == "actor-timeline" => match id.parse::<u64>() {
+                Ok(id) => Some(id),
+                Err(_) => { eprintln!("expected the number of an actor: `2` for Worker#2, `0` for main"); std::process::exit(2); }
+            },
+            _ => { eprintln!("usage: atto-debugger actors < FILE | atto-debugger actor-timeline [ACTOR] < FILE"); std::process::exit(2); }
+        };
+        let text = read_actor_events(io::stdin().lock())
+            .and_then(|log| if args[0] == "actors" { Ok(log.table()) } else { log.timeline(only) });
+        match text {
+            Ok(text) => print!("{text}"),
+            Err(e) => { eprintln!("invalid actor events: {e}"); std::process::exit(1); }
         }
         return;
     }

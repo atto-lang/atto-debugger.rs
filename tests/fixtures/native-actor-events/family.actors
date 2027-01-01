@@ -1,0 +1,5 @@
+actors=2 events=10 dropped=0 complete=true
+actor	state	spawned_by	incarnation	sent	received	unreceived	refused	failures	dropped
+main	-	-	1	1	0	-	0	0	0
+Parent#1	stopped	main	1	2	1	0	0	0	0
+Child#4	stopped	Parent#1	1	0	2	0	0	0	0

@@ -1,0 +1,15 @@
+atto-actor-events-v1
+actor	0	main	2	0
+actor	1	Parent	5	0
+actor	4	Child	3	0
+event	0	0	1	1	spawn	1	-
+event	1	0	1	1	send	1	0
+event	2	1	1	1	receive	-	0
+event	3	1	1	1	spawn	4	-
+event	4	1	1	1	send	4	0
+event	5	1	1	1	send	4	1
+event	6	4	1	1	receive	-	0
+event	7	4	1	1	receive	-	1
+event	8	4	1	1	stop	-	-
+event	9	1	1	1	stop	-	-
+end	10

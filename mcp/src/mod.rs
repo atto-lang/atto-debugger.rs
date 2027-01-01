@@ -28,6 +28,7 @@ impl Server {
     fn tools(&self) -> Vec<Value> {
         let mut t = vec![
             tool("debug_info", "Build identity, profile, JIT state, armed sites and dropped-event counts for every attached instance.", json!({}), &[]),
+            tool("debug_resolve_breakpoint", "Read exact FILE and LINE candidates per attached build. Incomplete or ambiguous results require inspection. Does not arm or pause.", json!({"file":{"type":"string","minLength":1,"maxLength":4096},"line":{"type":"integer","minimum":1,"maximum":4294967295u32}}), &["file","line"]),
             tool("debug_sites", "List compiler-emitted probe sites and their readable fields. Selector: #N, id:SEMANTIC, fn:GLOB, kind:actor.send, file:GLOB.", json!({"selector": {"type": "string"}}), &[]),
             tool("debug_patches", "List active runtime patches with evaluation/match/emit/cohort/rate counters per instance.", json!({}), &[]),
             tool("debug_events", "Fetch new trace/log events from all instances since the previous call.", json!({"wait_ms": {"type": "integer", "description": "long-poll up to this many ms (max 5000)"}}), &[]),
@@ -105,6 +106,12 @@ impl Server {
         let mut sink = |_l: String| {};
         let (req, plan) = match name {
             "debug_info" => (Request::Info, Rollout::default()),
+            "debug_resolve_breakpoint" => {
+                let file = args["file"].as_str().ok_or("file required")?;
+                let line = args["line"].as_u64().and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0).ok_or("positive source line required")?;
+                return Ok(ops::resolve(&mut self.fleet, file, line));
+            }
             "debug_sites" => (Request::Sites { filter: args["selector"].as_str().map(SiteSelector::parse).transpose()?, limit: 500 }, Rollout::default()),
             "debug_patches" => (Request::Patches, Rollout::default()),
             "debug_tree" => (Request::Tree, Rollout::default()),
@@ -152,6 +159,13 @@ impl Server {
     }
 
     pub fn handle(&mut self, msg: &Value) -> Option<Value> {
+        // Notifications have no result channel and cannot authorize tool calls.
+        if msg["method"] == "tools/call" {
+            let id = msg.get("id")?;
+            if !(id.is_string() || id.is_i64() || id.is_u64()) || msg["jsonrpc"] != "2.0" {
+                return Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}}));
+            }
+        }
         let id = msg.get("id").cloned();
         let method = msg["method"].as_str().unwrap_or("");
         let result = match method {
@@ -209,6 +223,17 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breakpoint_resolution_is_read_only_and_requires_a_line() {
+        let mut server = Server::new(Fleet { members: vec![] }, false);
+        let tool = "debug_resolve_breakpoint";
+        assert!(server.call(tool, &json!({"file":"demo.atto","line":0})).is_err());
+        let result = server.call(tool, &json!({"file":"demo.atto","line":4})).unwrap();
+        assert_eq!(result["armed"], false);
+        assert!(server.handle(&json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":tool}})).is_none());
+        assert!(matches!(commands::parse("resolve demo.atto 4"),Ok(commands::Cmd::Resolve(_,4))));
+    }
 
     fn json_depth(v: &Value) -> usize {
         match v {

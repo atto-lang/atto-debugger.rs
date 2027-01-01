@@ -15,6 +15,7 @@ use atto_debug_proto::{Action, Cohort, OnDetach, PatchSpec, Request, SiteKind, S
 #[derive(Debug)]
 pub enum Cmd {
     Req(Request),
+    Resolve(String, u32),
     Follow(std::time::Duration),
     Sleep(std::time::Duration),
     Help,
@@ -24,6 +25,7 @@ pub enum Cmd {
 pub const HELP: &str = "\
 commands:
   info                                 build identity, jit state, armed sites
+  resolve FILE LINE                    find exact breakpoint candidates on each attached build
   sites [SELECTOR]                     list probe sites (#N, id:X, fn:GLOB, kind:K, file:GLOB)
   trace SELECTOR[,SELECTOR] [OPTS]     emit events with the site's declared fields
   log SELECTOR \"TEMPLATE\" [level L] [OPTS]  add a log statement at runtime ({field}, {ctx.user})
@@ -75,6 +77,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
     let num = |s: Option<&&str>, what: &str| -> Result<u64, String> {
         s.ok_or(format!("{what} needs a number"))?.parse::<u64>().map_err(|_| format!("bad {what}"))
     };
+    if let ["resolve", file, source_line] = words.as_slice() {
+        let line = source_line.parse::<u32>().map_err(|_| "invalid source line")?;
+        if line == 0 || file.is_empty() || file.len() > 4096 { return Err("expected FILE LINE".into()); }
+        return Ok(Cmd::Resolve((*file).to_string(), line));
+    }
     Ok(Cmd::Req(match words.as_slice() {
         [] | ["help"] | ["?"] => return Ok(Cmd::Help),
         ["quit"] | ["exit"] | ["q"] => return Ok(Cmd::Quit),

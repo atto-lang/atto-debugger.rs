@@ -1,0 +1,6 @@
+0	main	spawn Sink#1	p.atto:9:3
+1	main	send 0 to Sink#1, never received	p.atto:11:9
+2	main	send 1 to Sink#1, never received	p.atto:11:9
+3	main	send 2 to Sink#1, never received	p.atto:11:9
+4	main	failed: division by zero	p.atto:6:3
+5	Sink#1	cancelled

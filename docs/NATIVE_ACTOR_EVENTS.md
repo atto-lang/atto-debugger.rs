@@ -88,7 +88,9 @@ because an event stream has one build. The limit is 10,000 events and 1 MiB.
   `integer overflow`, `division by zero`, `shift count out of range`,
   `index out of bounds`, or `unclassified`, such as calls that are nested too
   deeply. It is where the failure began, also in a function that the actor
-  called. Otherwise nobody noted it. Failures in `main` are not recorded.
+  called. Otherwise nobody noted it. A failure of `main` is shown in the same way,
+  and the actors that it ended follow as `cancelled`. Older runtimes do not
+  record it.
 - An actor can have mail before its `spawn`: a reserved slot takes messages.
 - `(image 2)` follows an event of an actor that ran a newer version of its code.
 

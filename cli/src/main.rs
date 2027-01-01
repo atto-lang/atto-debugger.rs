@@ -106,6 +106,15 @@ fn run_line(fleet: &mut Fleet, line: &str, plan: &Rollout, out: &mut impl Write)
         Ok(Cmd::Help) => { let _ = write!(out, "{}", commands::HELP); }
         Ok(Cmd::Follow(d)) => follow(fleet, d, out),
         Ok(Cmd::Sleep(d)) => std::thread::sleep(d),
+        Ok(Cmd::Control(cmd)) => {
+            match ops::breakpoint(fleet, cmd) {
+                Ok(v) => { let _ = writeln!(out, "{v}"); }
+                Err(e) => { let _ = writeln!(out, "error: {e}"); }
+            }
+        }
+        Ok(Cmd::Resolve(file, line)) => {
+            let _ = writeln!(out, "{}", ops::resolve(fleet, &file, line));
+        }
         Ok(Cmd::Req(req)) => {
             let detach = matches!(req, atto_debug_proto::Request::Detach);
             let _ = write!(out, "{}", ops::exec_text(fleet, req, plan));
@@ -213,7 +222,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some((sub, rest)) = args.split_first() else { print!("{USAGE}"); return };
     let result = (|| -> Result<(), String> {
-        let o = parse_opts(rest)?;
+        let mut o = parse_opts(rest)?;
+        if o.read_only && matches!(sub.as_str(), "attach" | "launch") {
+            return Err("--read-only is supported by the web and MCP servers only".into());
+        }
+        if o.read_only { o.allow_mutation = false; }
         match sub.as_str() {
             "-h" | "--help" | "help" => { print!("{USAGE}"); Ok(()) }
             "studio" if rest.is_empty() => {

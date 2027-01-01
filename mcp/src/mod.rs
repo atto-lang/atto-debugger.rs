@@ -28,6 +28,7 @@ impl Server {
     fn tools(&self) -> Vec<Value> {
         let mut t = vec![
             tool("debug_info", "Build identity, profile, JIT state, armed sites and dropped-event counts for every attached instance.", json!({}), &[]),
+            tool("debug_resolve_breakpoint", "Read exact FILE and LINE candidates per attached build. Incomplete or ambiguous results require inspection. Does not arm or pause.", json!({"file":{"type":"string","minLength":1,"maxLength":4096},"line":{"type":"integer","minimum":1,"maximum":4294967295u32}}), &["file","line"]),
             tool("debug_sites", "List compiler-emitted probe sites and their readable fields. Selector: #N, id:SEMANTIC, fn:GLOB, kind:actor.send, file:GLOB.", json!({"selector": {"type": "string"}}), &[]),
             tool("debug_patches", "List active runtime patches with evaluation/match/emit/cohort/rate counters per instance.", json!({}), &[]),
             tool("debug_events", "Fetch new trace/log events from all instances since the previous call.", json!({"wait_ms": {"type": "integer", "description": "long-poll up to this many ms (max 5000)"}}), &[]),
@@ -54,6 +55,10 @@ impl Server {
             }), &["allocation_id", "site_pc"]),
         ];
         if self.allow_mutation {
+            t.push(tool("debug_set_breakpoint", "Arm one exact site on one enrolled runtime until hit or expiry.", json!({"file":{"type":"string","minLength":1,"maxLength":4096},"line":{"type":"integer","minimum":1,"maximum":4294967295u32}}), &["file","line"]));
+            t.push(tool("debug_stopped", "Inspect the current session's one-shot stop.", json!({}), &[]));
+            t.push(tool("debug_continue", "Resume this session's stopped task.", json!({}), &[]));
+            t.push(tool("debug_clear_breakpoint", "Cancel this session's pending breakpoint.", json!({}), &[]));
             let common = json!({
                 "sites": {"type": "array", "items": {"type": "string"}, "description": "site selectors"},
                 "where": {"type": "string", "description": "verified predicate over site fields and ctx.user/tenant/actor/supervisor/tag.K, e.g. attempt >= 2 && ctx.tenant == \"acme\""},
@@ -100,11 +105,25 @@ impl Server {
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
-        let mutating = matches!(name, "debug_trace" | "debug_log" | "debug_boundaries_on" | "debug_remove" | "debug_jit");
+        use commands::Breakpoint;
+        let mutating = matches!(name, "debug_set_breakpoint" | "debug_stopped" | "debug_continue" | "debug_clear_breakpoint" | "debug_trace" | "debug_log" | "debug_boundaries_on" | "debug_remove" | "debug_jit");
         if mutating && !self.allow_mutation { return Err("mutating tools are disabled (start with --allow-mutation)".into()); }
         let mut sink = |_l: String| {};
         let (req, plan) = match name {
             "debug_info" => (Request::Info, Rollout::default()),
+            "debug_stopped" => return ops::breakpoint(&mut self.fleet, Breakpoint::Inspect),
+            "debug_continue" => return ops::breakpoint(&mut self.fleet, Breakpoint::Resume),
+            "debug_clear_breakpoint" => return ops::breakpoint(&mut self.fleet, Breakpoint::Clear),
+            "debug_set_breakpoint" | "debug_resolve_breakpoint" => {
+                let file = args["file"].as_str().ok_or("file required")?;
+                let line = args["line"].as_u64().and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0).ok_or("positive source line required")?;
+                if name == "debug_set_breakpoint" {
+                    if file.is_empty() || file.len() > 4096 { return Err("invalid file".into()); }
+                    return ops::breakpoint(&mut self.fleet, Breakpoint::Arm(file.into(), line));
+                }
+                return Ok(ops::resolve(&mut self.fleet, file, line));
+            }
             "debug_sites" => (Request::Sites { filter: args["selector"].as_str().map(SiteSelector::parse).transpose()?, limit: 500 }, Rollout::default()),
             "debug_patches" => (Request::Patches, Rollout::default()),
             "debug_tree" => (Request::Tree, Rollout::default()),
@@ -152,6 +171,13 @@ impl Server {
     }
 
     pub fn handle(&mut self, msg: &Value) -> Option<Value> {
+        // Notifications have no result channel and cannot authorize tool calls.
+        if msg["method"] == "tools/call" {
+            let id = msg.get("id")?;
+            if !(id.is_string() || id.is_i64() || id.is_u64()) || msg["jsonrpc"] != "2.0" {
+                return Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}}));
+            }
+        }
         let id = msg.get("id").cloned();
         let method = msg["method"].as_str().unwrap_or("");
         let result = match method {
@@ -209,6 +235,30 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_require_permission_and_one_runtime() {
+        for name in ["debug_set_breakpoint", "debug_stopped", "debug_continue", "debug_clear_breakpoint"] {
+            for allowed in [false, true] {
+                let mut server = Server::new(Fleet { members: Vec::new() }, allowed);
+                assert_eq!(server.tools().iter().any(|v| v["name"] == name), allowed);
+                let error = server.call(name, &json!({"file":"demo.atto","line":4})).unwrap_err();
+                assert!(error.contains(if allowed { "exactly one" } else { "disabled" }));
+            }
+        }
+        assert!(commands::parse("break demo.atto 0").is_err());
+    }
+
+    #[test]
+    fn breakpoint_resolution_is_read_only_and_requires_a_line() {
+        let mut server = Server::new(Fleet { members: vec![] }, false);
+        let tool = "debug_resolve_breakpoint";
+        assert!(server.call(tool, &json!({"file":"demo.atto","line":0})).is_err());
+        let result = server.call(tool, &json!({"file":"demo.atto","line":4})).unwrap();
+        assert_eq!(result["armed"], false);
+        assert!(server.handle(&json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":tool}})).is_none());
+        assert!(matches!(commands::parse("resolve demo.atto 4"),Ok(commands::Cmd::Resolve(_,4))));
+    }
 
     fn json_depth(v: &Value) -> usize {
         match v {

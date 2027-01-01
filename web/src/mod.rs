@@ -154,6 +154,20 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
             let cmd = v["command"].as_str().unwrap_or("");
             let parsed = commands::parse(cmd);
             let out = match parsed {
+                Ok(Cmd::Control(cmd)) => {
+                    if st.read_only { json!({"error":"console is read-only"}) }
+                    else {
+                        let mut f = st.fleet.lock().unwrap();
+                        match ops::breakpoint(&mut f, cmd) {
+                            Ok(v) => json!({"text":v.to_string()}),
+                            Err(e) => json!({"error":e}),
+                        }
+                    }
+                }
+                Ok(Cmd::Resolve(file, line)) => {
+                    let mut f = st.fleet.lock().unwrap();
+                    json!({"text": ops::resolve(&mut f, &file, line).to_string()})
+                }
                 Ok(Cmd::Req(req)) => {
                     if st.read_only && ops::is_mutation(&req) {
                         json!({"error": "console is read-only (restart without --read-only to change running processes)"})

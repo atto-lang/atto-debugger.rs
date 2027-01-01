@@ -1,0 +1,4 @@
+actors=1 events=512 dropped=702 complete=false
+actor	state	spawned_by	incarnation	sent	received	unreceived	refused	failures	dropped
+main	-	-	1	68+	0+	-	188+	0+	445
+Slow#1	stopped	?	1	0+	255+	?	0+	0+	257

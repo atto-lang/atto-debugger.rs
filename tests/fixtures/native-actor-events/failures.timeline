@@ -1,0 +1,32 @@
+0	main	spawn Fragile#1
+1	main	send 0 to Fragile#1
+2	main	send 1 to Fragile#1
+3	main	send 2 to Fragile#1
+4	main	send 3 to Fragile#1
+5	main	send 4 to Fragile#1
+6	main	send 5 to Fragile#1, never received
+7	Fragile#1	receive 0
+8	Fragile#1	spawn Sink#4
+9	Fragile#1	send 0 to Sink#4
+10	Fragile#1	receive 1
+11	Fragile#1	spawn Sink#6
+12	Fragile#1	failed
+13	Fragile#1	restart as incarnation 2
+14	Fragile#1	receive 2
+15	Fragile#1	spawn Sink#11
+16	Fragile#1	failed
+17	Fragile#1	restart as incarnation 3
+18	Sink#4	receive 0
+19	Fragile#1	receive 3
+20	Fragile#1	spawn Sink#16
+21	Fragile#1	failed
+22	Fragile#1	restart as incarnation 4
+23	Fragile#1	receive 4
+24	Fragile#1	spawn Sink#20
+25	Fragile#1	failed
+26	Fragile#1	stop
+27	Sink#20	stop
+28	Sink#16	stop
+29	Sink#11	stop
+30	Sink#6	stop
+31	Sink#4	stop

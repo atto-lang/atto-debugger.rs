@@ -6,6 +6,8 @@ Distributed actor-aware diagnostics for AttoLang. Companion to [AttoIndex](https
 
 **Status:** a live-attach agent, the `atto-debug` CLI (attach, launch, fleet), a local web console and an MCP server are experimental candidates intended for a simulated runtime (`atto-debug demo-target`). No compiler backend emits probe sites yet. See [live debugging](docs/LIVE_DEBUGGING.md).
 
+What works with compiled programs today: native programs with general actors, from atto-source.llvm and atto-source.cranelift, can record what their actors did. `atto-debugger actors` and `atto-debugger actor-timeline` read the recording. See [actor events](docs/NATIVE_ACTOR_EVENTS.md).
+
 ```bash
 cargo build --workspace
 target/debug/atto-debug demo-target --listen tcp:127.0.0.1:7420 &

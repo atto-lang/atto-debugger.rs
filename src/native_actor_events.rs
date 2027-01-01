@@ -1,0 +1,265 @@
+//! Reads `atto-actor-events-v1`: what the general actors of a native program did.
+//! The shared runtime of atto-source.llvm and atto-source.cranelift writes it
+//! (its docs/ACTOR_EVENTS_V1.md). A file that breaks a promise of that format is
+//! refused as a whole. What a full buffer dropped is unknown here, never zero.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+use std::io::{BufRead, Read};
+
+const VERSION: &str = "atto-actor-events-v1";
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorEventKind { Spawn, Send, Receive, PanicNotice, Restart, Stop, Cancel, MailboxPressure }
+use ActorEventKind::*;
+
+const KINDS: [(&str, ActorEventKind); 8] = [("spawn", Spawn), ("send", Send), ("receive", Receive),
+    ("panic_notice", PanicNotice), ("restart", Restart), ("stop", Stop), ("cancel", Cancel),
+    ("mailbox_pressure", MailboxPressure)];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorEvent {
+    /// Counts all events of the program; a cause has a lower number than its effect.
+    pub sequence: u64,
+    pub actor: u64,
+    pub incarnation: u64,
+    pub image: u64,
+    pub kind: ActorEventKind,
+    /// The spawned actor or the receiver.
+    pub peer: Option<u64>,
+    /// The number of the message in the receiver's mailbox.
+    pub mail: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorState {
+    /// Actor 0: `main` and everything else that is no general actor.
+    Main,
+    NeverSpawned,
+    Running,
+    Stopped,
+    /// It stopped right after a failure.
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedActor {
+    pub name: String,
+    pub dropped: u64,
+    pub state: ActorState,
+    pub incarnation: u64,
+    /// The creator, unless its `spawn` was dropped.
+    pub spawned_by: Option<u64>,
+    /// The next four count kept events only.
+    pub sent: u64,
+    pub received: u64,
+    pub refused: u64,
+    pub failures: u64,
+    /// Messages in the mailbox that no turn took. Unknown if any event was dropped.
+    pub unreceived: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorEvents {
+    pub actors: BTreeMap<u64, RecordedActor>,
+    pub events: Vec<ActorEvent>,
+    received: BTreeSet<(u64, u64)>,
+}
+
+fn decimal(s: &str) -> Result<u64, String> {
+    if s.is_empty() || (s.len() > 1 && s.starts_with('0')) || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("`{}` is no number", s.escape_debug()));
+    }
+    s.parse().map_err(|_| format!("{s} is too large"))
+}
+fn optional(s: &str) -> Result<Option<u64>, String> {
+    if s == "-" { Ok(None) } else { decimal(s).map(Some) }
+}
+
+/// Reads a whole file, or says in which line it is wrong.
+pub fn read_actor_events(reader: impl BufRead) -> Result<ActorEvents, String> {
+    let mut text = String::new();
+    reader.take(MAX_BYTES + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_BYTES { return Err(format!("more than {MAX_BYTES} bytes")); }
+    let body = text.strip_suffix('\n').ok_or("the file is not complete")?;
+    let mut lines = body.split('\n').enumerate().map(|(n, line)| (n + 1, line));
+    if lines.next().map(|(_, line)| line) != Some(VERSION) { return Err(format!("line 1 is not `{VERSION}`")); }
+    let mut reading = Reading::default();
+    for (number, line) in lines {
+        reading.line(line).map_err(|e| format!("line {number}: {e}"))?;
+    }
+    reading.finish()
+}
+
+#[derive(Default)]
+struct Reading {
+    actors: BTreeMap<u64, RecordedActor>,
+    /// Events that the `actor` lines announce and that have not come yet.
+    missing: BTreeMap<u64, u64>,
+    events: Vec<ActorEvent>,
+    /// The last event of each actor.
+    last: BTreeMap<u64, ActorEventKind>,
+    sent: BTreeSet<(u64, u64)>,
+    received: BTreeSet<(u64, u64)>,
+    dropped: u64,
+    ended: bool,
+}
+
+impl Reading {
+    fn line(&mut self, line: &str) -> Result<(), String> {
+        if self.ended { return Err("nothing may follow `end`".into()); }
+        let fields: Vec<_> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["actor", id, name, kept, dropped] => self.actor(decimal(id)?, name, decimal(kept)?, decimal(dropped)?),
+            ["event", sequence, actor, incarnation, image, kind, peer, mail] => {
+                let kind = KINDS.iter().find(|(name, _)| name == kind).ok_or("unknown kind of event")?.1;
+                self.event(ActorEvent { sequence: decimal(sequence)?, actor: decimal(actor)?,
+                    incarnation: decimal(incarnation)?, image: decimal(image)?, kind, peer: optional(peer)?, mail: optional(mail)? })
+            }
+            ["end", count] => {
+                self.ended = true;
+                if decimal(count)? == self.events.len() as u64 { Ok(()) } else { Err("another number of events".into()) }
+            }
+            _ => Err("expected an actor, an event or the end".into()),
+        }
+    }
+
+    fn actor(&mut self, id: u64, name: &str, kept: u64, dropped: u64) -> Result<(), String> {
+        if !self.events.is_empty() { return Err("an actor after the first event".into()); }
+        if name.is_empty() || name.chars().any(char::is_control) { return Err("no name for an actor".into()); }
+        if dropped > 0 && kept == 0 { return Err("a buffer keeps its newest events".into()); }
+        self.dropped = self.dropped.checked_add(dropped).ok_or("too many events")?;
+        let state = if id == 0 { ActorState::Main } else if kept == 0 { ActorState::NeverSpawned } else { ActorState::Running };
+        let actor = RecordedActor { name: name.into(), dropped, state, incarnation: 1, spawned_by: None,
+            sent: 0, received: 0, refused: 0, failures: 0, unreceived: None };
+        if self.actors.insert(id, actor).is_some() { return Err(format!("actor {id} is listed twice")); }
+        self.missing.insert(id, kept);
+        Ok(())
+    }
+
+    fn event(&mut self, event: ActorEvent) -> Result<(), String> {
+        let ActorEvent { sequence, actor: id, incarnation, kind, peer, mail, .. } = event;
+        // Without drops the numbers have no gaps; with them, no more than were dropped.
+        let kept = self.events.len() as u64;
+        if self.events.last().is_some_and(|last| last.sequence >= sequence) || sequence - kept.min(sequence) > self.dropped {
+            return Err("the sequence is wrong".into());
+        }
+        let left = self.missing.get_mut(&id).ok_or("the actor is not listed")?;
+        *left = left.checked_sub(1).ok_or("more events than the actor kept")?;
+        if peer.is_some() != matches!(kind, Spawn | Send | MailboxPressure) || mail.is_some() != matches!(kind, Send | Receive) {
+            return Err("the event has the wrong fields".into());
+        }
+        if id == 0 && peer.is_none() { return Err("main is no actor".into()); }
+        let before = self.last.insert(id, kind);
+        if matches!(before, Some(Stop | Cancel)) { return Err("the actor had ended".into()); }
+        let (complete, known) = (self.dropped == 0, self.actors[&id].dropped == 0 || before.is_some());
+        let actor = self.actors.get_mut(&id).ok_or("the actor is not listed")?;
+        let expected = actor.incarnation + u64::from(kind == Restart);
+        if incarnation == 0 || (known && incarnation != expected) { return Err("the incarnation is wrong".into()); }
+        actor.incarnation = incarnation;
+        if id != 0 && complete && actor.spawned_by.is_none() { return Err("the actor was not spawned yet".into()); }
+        match kind {
+            Spawn => {}
+            Send => actor.sent += 1,
+            Receive => actor.received += 1,
+            MailboxPressure => actor.refused += 1,
+            PanicNotice => actor.failures += 1,
+            Restart if known && before != Some(PanicNotice) => return Err("a restart without a failure".into()),
+            Restart => {}
+            Stop => actor.state = if before == Some(PanicNotice) { ActorState::Failed } else { ActorState::Stopped },
+            Cancel => actor.state = ActorState::Cancelled,
+        }
+        if let Some(peer) = peer {
+            let other = self.actors.get_mut(&peer).filter(|_| peer != 0).ok_or("the other actor is not listed")?;
+            if kind == Spawn {
+                if peer == id || other.spawned_by.replace(id).is_some() { return Err("an actor is spawned once".into()); }
+            } else if complete && other.spawned_by.is_none() {
+                return Err("the receiver was not spawned yet".into());
+            }
+        }
+        match (kind, mail) {
+            (Send, Some(mail)) if self.received.contains(&(peer.unwrap_or(0), mail)) || !self.sent.insert((peer.unwrap_or(0), mail)) =>
+                return Err("the message was sent before".into()),
+            (Receive, Some(mail)) if !self.received.insert((id, mail)) => return Err("the message was received before".into()),
+            (Receive, Some(mail)) if complete && !self.sent.contains(&(id, mail)) => return Err("the message was not sent yet".into()),
+            _ => {}
+        }
+        self.events.push(event);
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<ActorEvents, String> {
+        if !self.ended { return Err("the file is not complete".into()); }
+        if !self.actors.contains_key(&0) { return Err("main is not listed".into()); }
+        if self.missing.values().any(|left| *left > 0) { return Err("an actor kept more events than the file has".into()); }
+        if self.dropped == 0 {
+            let waiting = self.sent.difference(&self.received).fold(BTreeMap::new(), |mut all, (actor, _)| { *all.entry(*actor).or_insert(0) += 1; all });
+            for (id, actor) in &mut self.actors { actor.unreceived = Some(waiting.get(id).copied().unwrap_or(0)); }
+        }
+        Ok(ActorEvents { actors: self.actors, events: self.events, received: self.received })
+    }
+}
+
+impl ActorEvents {
+    fn label(&self, id: u64) -> String {
+        match (id, self.actors.get(&id)) {
+            (0, _) | (_, None) => "main".into(),
+            (_, Some(actor)) => format!("{}#{id}", actor.name),
+        }
+    }
+
+    /// One line for each actor. `7+` means at least 7 and `?` unknown, because events were dropped.
+    pub fn table(&self) -> String {
+        let dropped: u64 = self.actors.values().map(|a| a.dropped).sum();
+        let mut out = format!("actors={} events={} dropped={dropped} complete={}\n", self.actors.len() - 1, self.events.len(), dropped == 0);
+        out += "actor\tstate\tspawned_by\tincarnation\tsent\treceived\tunreceived\trefused\tfailures\tdropped\n";
+        for (id, a) in &self.actors {
+            let state = match a.state {
+                ActorState::Main => "-", ActorState::NeverSpawned => "never_spawned", ActorState::Running => "running",
+                ActorState::Stopped => "stopped", ActorState::Failed => "failed", ActorState::Cancelled => "cancelled",
+            };
+            let by = match a.spawned_by {
+                Some(by) => self.label(by),
+                None if *id == 0 || a.state == ActorState::NeverSpawned => "-".into(),
+                None => "?".into(),
+            };
+            let more = if a.dropped > 0 { "+" } else { "" };
+            let waiting = match a.unreceived { _ if *id == 0 => "-".into(), Some(n) => n.to_string(), None => "?".into() };
+            let _ = writeln!(out, "{}\t{state}\t{by}\t{}\t{}{more}\t{}{more}\t{waiting}\t{}{more}\t{}{more}\t{}",
+                self.label(*id), a.incarnation, a.sent, a.received, a.refused, a.failures, a.dropped);
+        }
+        out
+    }
+
+    /// The events in order. With `only`, what this actor did and what others did to it.
+    pub fn timeline(&self, only: Option<u64>) -> Result<String, String> {
+        if let Some(id) = only.filter(|id| !self.actors.contains_key(id)) { return Err(format!("no actor {id}")); }
+        let mut out = String::new();
+        for (id, a) in &self.actors {
+            if a.dropped > 0 && only.is_none_or(|only| only == *id) {
+                let _ = writeln!(out, "-\t{}\tdropped its first {} events", self.label(*id), a.dropped);
+            }
+        }
+        for e in self.events.iter().filter(|e| only.is_none_or(|id| e.actor == id || e.peer == Some(id))) {
+            let (peer, mail) = (e.peer.map(|id| self.label(id)).unwrap_or_default(), e.mail.unwrap_or(0));
+            let what = match e.kind {
+                Spawn => format!("spawn {peer}"),
+                Send => {
+                    // The receiver's own buffer knows, if it still has everything.
+                    let lost = e.peer.is_some_and(|id| self.actors[&id].dropped == 0 && !self.received.contains(&(id, mail)));
+                    format!("send {mail} to {peer}{}", if lost { ", never received" } else { "" })
+                }
+                Receive => format!("receive {mail}"),
+                MailboxPressure => format!("refused by the full mailbox of {peer}"),
+                PanicNotice => "failed".into(),
+                Restart => format!("restart as incarnation {}", e.incarnation),
+                Stop => "stop".into(),
+                Cancel => "cancelled".into(),
+            };
+            let image = if e.image == 1 { String::new() } else { format!(" (image {})", e.image) };
+            let _ = writeln!(out, "{}\t{}\t{what}{image}", e.sequence, self.label(e.actor));
+        }
+        Ok(out)
+    }
+}

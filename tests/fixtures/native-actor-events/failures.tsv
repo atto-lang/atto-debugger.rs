@@ -1,0 +1,41 @@
+atto-actor-events-v1
+actor	0	main	7	0
+actor	1	Fragile	19	0
+actor	4	Sink	2	0
+actor	6	Sink	1	0
+actor	11	Sink	1	0
+actor	16	Sink	1	0
+actor	20	Sink	1	0
+event	0	0	1	1	spawn	1	-
+event	1	0	1	1	send	1	0
+event	2	0	1	1	send	1	1
+event	3	0	1	1	send	1	2
+event	4	0	1	1	send	1	3
+event	5	0	1	1	send	1	4
+event	6	0	1	1	send	1	5
+event	7	1	1	1	receive	-	0
+event	8	1	1	1	spawn	4	-
+event	9	1	1	1	send	4	0
+event	10	1	1	1	receive	-	1
+event	11	1	1	1	spawn	6	-
+event	12	1	1	1	panic_notice	-	-
+event	13	1	2	1	restart	-	-
+event	14	1	2	1	receive	-	2
+event	15	1	2	1	spawn	11	-
+event	16	1	2	1	panic_notice	-	-
+event	17	1	3	1	restart	-	-
+event	18	4	1	1	receive	-	0
+event	19	1	3	1	receive	-	3
+event	20	1	3	1	spawn	16	-
+event	21	1	3	1	panic_notice	-	-
+event	22	1	4	1	restart	-	-
+event	23	1	4	1	receive	-	4
+event	24	1	4	1	spawn	20	-
+event	25	1	4	1	panic_notice	-	-
+event	26	1	4	1	stop	-	-
+event	27	20	1	1	stop	-	-
+event	28	16	1	1	stop	-	-
+event	29	11	1	1	stop	-	-
+event	30	6	1	1	stop	-	-
+event	31	4	1	1	stop	-	-
+end	32

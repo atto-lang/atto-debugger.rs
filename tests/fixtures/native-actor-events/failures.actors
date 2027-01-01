@@ -1,0 +1,9 @@
+actors=6 events=32 dropped=0 complete=true
+actor	state	spawned_by	incarnation	sent	received	unreceived	refused	failures	dropped
+main	-	-	1	6	0	-	0	0	0
+Fragile#1	failed	main	4	1	5	1	0	4	0
+Sink#4	stopped	Fragile#1	1	0	1	0	0	0	0
+Sink#6	stopped	Fragile#1	1	0	0	0	0	0	0
+Sink#11	stopped	Fragile#1	1	0	0	0	0	0	0
+Sink#16	stopped	Fragile#1	1	0	0	0	0	0	0
+Sink#20	stopped	Fragile#1	1	0	0	0	0	0	0

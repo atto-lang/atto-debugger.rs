@@ -1,0 +1,6 @@
+3	Parent#1	spawn Child#4
+4	Parent#1	send 0 to Child#4
+5	Parent#1	send 1 to Child#4
+6	Child#4	receive 0
+7	Child#4	receive 1
+8	Child#4	stop

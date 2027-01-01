@@ -139,8 +139,11 @@ fn statements_need_a_list_and_a_call() {
         ("receive\t-\t0\t-", "receive\t-\t0\t1"),
         ("spawn\t2\t-\t3", "spawn\t2\t-"),
         ("event\t0\t0\t1\t1\t", "event\t0\t0\t1\t2\t"),
-        ("image\t1\t7", "image\t1\tg"),
+        ("image\t1\t", "image\t1\tg"),
         ("image\t1\t", "image\t2\t"),
+        ("\t7566ad28", "\t-566ad28"),
+        ("\t7566ad28eec8518ed4a654d78c1055c7c5c51ebef15d2606218bd1b7d5d5dfe9", "\t-"), // statements of no list
+        ("\t7566ad28eec8518ed4a654d78c1055c7c5c51ebef15d2606218bd1b7d5d5dfe9", ""),
     ] {
         assert!(SLOTS.contains(from), "{from:?}");
         assert!(refused(&SLOTS.replacen(from, to, 1)), "{to:?}");

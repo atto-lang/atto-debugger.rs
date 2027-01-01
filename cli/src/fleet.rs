@@ -54,9 +54,15 @@ pub struct RolloutReport {
 }
 
 impl Fleet {
-    pub fn connect(targets: &[String], token: Option<&str>) -> Self {
+    pub fn connect(targets: &[String], token: Option<&str>) -> Self { Self::open(targets, |t| Client::connect(t, token)) }
+
+    /// Watch targets that another debugger may control.
+    pub fn observe(targets: &[String], token: Option<&str>) -> Self { Self::open(targets, |t| Client::observe(t, token)) }
+
+    fn open(targets: &[String], connect: impl Fn(&str) -> Result<Client, String> + Sync) -> Self {
+        let connect = &connect;
         let members = std::thread::scope(|s| {
-            let hs: Vec<_> = targets.iter().map(|t| s.spawn(move || Member { target: t.clone(), client: Client::connect(t, token) })).collect();
+            let hs: Vec<_> = targets.iter().map(|t| s.spawn(move || Member { target: t.clone(), client: connect(t) })).collect();
             hs.into_iter().map(|h| h.join().expect("connect thread")).collect()
         });
         Self { members }
@@ -83,6 +89,17 @@ impl Fleet {
             }).collect();
             hs.into_iter().map(|h| h.join().expect("fleet thread")).collect()
         })
+    }
+
+    /// Ask one instance, by name. The name may be left out while only one is attached.
+    pub fn one(&mut self, instance: Option<&str>, req: Request) -> Result<(String, Reply), String> {
+        let found: Vec<usize> = (0..self.members.len()).filter(|i| instance.is_none_or(|n| n == self.members[*i].instance())).collect();
+        match (found.as_slice(), instance) {
+            ([i], _) => { let (name, r) = self.on(&[*i], &req).remove(0); Ok((name, r?)) }
+            ([], Some(n)) => Err(format!("no attached instance is named `{n}`")),
+            ([], None) => Err("no instance attached".into()),
+            _ => Err(format!("name one instance: {}", self.members.iter().map(Member::instance).collect::<Vec<_>>().join(", "))),
+        }
     }
 
     pub fn mixed_builds(&self) -> bool {

@@ -4,7 +4,7 @@
 
 Distributed actor-aware diagnostics for AttoLang. Companion to [AttoIndex](https://github.com/atto-lang/atto-index.rs) (static facts) and [AttoCoverage](https://github.com/atto-lang/atto-coverage.rs) (test evidence).
 
-**Status:** a live-attach agent, the `atto-debug` CLI (attach, launch, fleet), a local web console and an MCP server are experimental candidates intended for a simulated runtime (`atto-debug demo-target`). No compiler backend emits probe sites yet. See [live debugging](docs/LIVE_DEBUGGING.md).
+**Status:** a live-attach agent, the `atto-debug` CLI (attach, launch, fleet), a local web console and an MCP server are experimental candidates intended for a simulated runtime (`atto-debug demo-target`). `atto-llvm --emit-debug-probes` builds emit real line sites, so you can set breakpoints in a running native program; the other compilers do not emit sites yet. See [live debugging](docs/LIVE_DEBUGGING.md).
 
 What works with compiled programs today: native programs with general actors, from atto-source.llvm and atto-source.cranelift, can record what their actors did. `atto-debugger actors` and `atto-debugger actor-timeline` read the recording. See [actor events](docs/NATIVE_ACTOR_EVENTS.md).
 

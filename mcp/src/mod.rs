@@ -12,9 +12,12 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::time::Duration;
 
+mod breakpoints;
+
 pub struct Server {
     fleet: Fleet,
     allow_mutation: bool,
+    source_roots: Vec<std::path::PathBuf>,
     cursors: HashMap<String, u64>,
 }
 
@@ -23,12 +26,14 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 }
 
 impl Server {
-    pub fn new(fleet: Fleet, allow_mutation: bool) -> Self { Self { fleet, allow_mutation, cursors: HashMap::new() } }
+    pub fn new(fleet: Fleet, allow_mutation: bool) -> Self { Self { fleet, allow_mutation, source_roots: Vec::new(), cursors: HashMap::new() } }
+
+    pub fn with_source_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self { self.source_roots = roots; self }
 
     fn tools(&self) -> Vec<Value> {
         let mut t = vec![
             tool("debug_info", "Build identity, profile, JIT state, armed sites and dropped-event counts for every attached instance.", json!({}), &[]),
-            tool("debug_sites", "List compiler-emitted probe sites and their readable fields. Selector: #N, id:SEMANTIC, fn:GLOB, kind:actor.send, file:GLOB.", json!({"selector": {"type": "string"}}), &[]),
+            tool("debug_sites", "List compiler-emitted probe sites and their readable fields. Selector: FILE:LINE, #N, id:SEMANTIC, fn:GLOB, kind:actor.send, file:GLOB.", json!({"selector": {"type": "string"}}), &[]),
             tool("debug_patches", "List active runtime patches with evaluation/match/emit/cohort/rate counters per instance.", json!({}), &[]),
             tool("debug_events", "Fetch new trace/log events from all instances since the previous call.", json!({"wait_ms": {"type": "integer", "description": "long-poll up to this many ms (max 5000)"}}), &[]),
             tool("debug_tree", "Actors grouped by supervisor, with incarnation, restarts and last exit reason.", json!({}), &[]),
@@ -53,9 +58,11 @@ impl Server {
                 "principal": {"type": "string", "description": "Caller principal identity"}
             }), &["allocation_id", "site_pc"]),
         ];
+        t.extend(breakpoints::read_tools());
         if self.allow_mutation {
+            t.extend(breakpoints::control_tools());
             let common = json!({
-                "sites": {"type": "array", "items": {"type": "string"}, "description": "site selectors"},
+                "sites": {"type": "array", "items": {"type": "string"}, "description": "site selectors, e.g. shop.atto:12, fn:Lane.*, kind:actor.send"},
                 "where": {"type": "string", "description": "verified predicate over site fields and ctx.user/tenant/actor/supervisor/tag.K, e.g. attempt >= 2 && ctx.tenant == \"acme\""},
                 "cohort": {"type": "string", "description": "canary cohort: all | pct:5 | users:a,b | tenants:acme | actor:T | sup:/path | tag:k=v (join with +)"},
                 "ttl_secs": {"type": "integer"},
@@ -100,8 +107,9 @@ impl Server {
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
-        let mutating = matches!(name, "debug_trace" | "debug_log" | "debug_boundaries_on" | "debug_remove" | "debug_jit");
+        let mutating = matches!(name, "debug_trace" | "debug_log" | "debug_boundaries_on" | "debug_remove" | "debug_jit") || breakpoints::mutates(name);
         if mutating && !self.allow_mutation { return Err("mutating tools are disabled (start with --allow-mutation)".into()); }
+        if let Some(result) = self.breakpoint_call(name, args) { return result; }
         let mut sink = |_l: String| {};
         let (req, plan) = match name {
             "debug_info" => (Request::Info, Rollout::default()),
@@ -155,12 +163,17 @@ impl Server {
         let id = msg.get("id").cloned();
         let method = msg["method"].as_str().unwrap_or("");
         let result = match method {
-            "initialize" => Ok(json!({
+            "initialize" => {
+                // Say which AI client is attached, for people watching the same process.
+                if let Some(name) = msg["params"]["clientInfo"]["name"].as_str() {
+                    self.fleet.broadcast(&Request::Identify { client: format!("{name} (MCP)") });
+                }
+                Ok(json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "atto-debug", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Live debugger for Atto runtimes. Start with debug_info and debug_sites; probe expressions can only read declared site fields and request context."
-            })),
+                "instructions": breakpoints::INSTRUCTIONS
+            })) },
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": self.tools()})),
             "tools/call" => {

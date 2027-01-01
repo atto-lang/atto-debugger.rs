@@ -7,7 +7,8 @@ use atto_debug_proto::{Reply, Request};
 use serde_json::{json, Value};
 
 pub fn is_mutation(req: &Request) -> bool {
-    matches!(req, Request::Apply { .. } | Request::Remove { .. } | Request::SetJit { .. } | Request::Detach)
+    matches!(req, Request::Apply { .. } | Request::Remove { .. } | Request::SetJit { .. } | Request::Detach
+        | Request::Resume { .. } | Request::Step { .. })
 }
 
 fn outcome_json(o: &Outcome) -> Value {
@@ -35,6 +36,16 @@ pub fn exec_json(fleet: &mut Fleet, req: Request, plan: &Rollout, log: &mut dyn 
         Ok(reply) => json!({"instance": n, "ok": true, "reply": reply}),
         Err(e) => json!({"instance": n, "ok": false, "error": e}),
     }).collect::<Vec<_>>()})
+}
+
+/// Ask the instance that holds a thread. `instance` may be left out while only one is attached.
+pub fn held_json(fleet: &mut Fleet, instance: Option<&str>, req: Request) -> Result<Value, String> {
+    let (name, reply) = fleet.one(instance, req)?;
+    Ok(json!({"instance": name, "reply": reply}))
+}
+
+pub fn held_text(fleet: &mut Fleet, instance: Option<&str>, req: Request) -> String {
+    fleet.one(instance, req).map_or_else(|e| format!("error: {e}\n"), |(_, r)| render::reply(&r))
 }
 
 pub fn exec_text(fleet: &mut Fleet, req: Request, plan: &Rollout) -> String {

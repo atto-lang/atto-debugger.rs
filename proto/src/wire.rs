@@ -51,7 +51,15 @@ pub enum Action {
     Count,
     /// Aggregate supervisor/actor boundary statistics; no per-event output.
     Boundary,
+    /// Hold the thread that reached the site until a debugger resumes it or
+    /// `hold_ms` passes. Refused unless the process was started to allow it.
+    Break { #[serde(default = "hold")] hold_ms: u64 },
 }
+
+pub const MIN_HOLD_MS: u64 = 100;
+pub const MAX_HOLD_MS: u64 = 300_000;
+pub const DEFAULT_HOLD_MS: u64 = 30_000;
+fn hold() -> u64 { DEFAULT_HOLD_MS }
 
 fn default_level() -> String { "info".into() }
 
@@ -106,6 +114,11 @@ impl PatchSpec {
         if self.sample_every == 0 { return Err("sample_every must be >= 1".into()); }
         if self.rate_per_sec == 0 || self.rate_per_sec > MAX_RATE_PER_SEC { return Err("rate_per_sec out of range".into()); }
         if self.ttl_secs == 0 || self.ttl_secs > MAX_TTL_SECS { return Err(format!("ttl_secs must be 1..={MAX_TTL_SECS}")); }
+        if let Action::Break { hold_ms } = self.action {
+            if !(MIN_HOLD_MS..=MAX_HOLD_MS).contains(&hold_ms) { return Err(format!("hold must be {MIN_HOLD_MS}..={MAX_HOLD_MS} ms")); }
+            // A kept breakpoint would pause traffic with no debugger to resume it.
+            if self.on_detach == OnDetach::Keep { return Err("a breakpoint cannot outlive its debugger session".into()); }
+        }
         if let Some(id) = &self.id {
             if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
                 return Err("patch id must be 1-64 chars of [A-Za-z0-9-_.]".into());
@@ -118,7 +131,11 @@ impl PatchSpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
-    Hello { version: u32, client: String, #[serde(default)] token: Option<String>, #[serde(default)] session_secs: u64 },
+    Hello { version: u32, client: String, #[serde(default)] token: Option<String>, #[serde(default)] session_secs: u64,
+        /// Watch without taking the single controlling session.
+        #[serde(default)] observer: bool },
+    /// Name the tool behind this connection, e.g. the AI client an MCP server serves.
+    Identify { client: String },
     Info,
     Sites { #[serde(default)] filter: Option<SiteSelector>, #[serde(default = "site_limit")] limit: usize },
     Apply { patch: PatchSpec },
@@ -151,9 +168,57 @@ pub enum Request {
         allocation_id: u64,
         site_pc: u64,
     },
+    /// Threads held at a breakpoint. Waits up to `wait_ms` for a stop whose id is above `after_id`.
+    Stops { #[serde(default)] after_id: u64, #[serde(default)] wait_ms: u64 },
+    /// `None` resumes every held thread.
+    Resume { #[serde(default)] stop_id: Option<u64> },
+    /// Run one held thread to its next statement and wait for it to stop there.
+    Step { stop_id: u64, mode: StepMode, #[serde(default)] wait_ms: u64 },
+    /// Evaluate a verified read-only expression against a held thread's variables.
+    Evaluate { stop_id: u64, expression: String },
     Ping,
     Detach,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepMode { Into, Over, Out }
+
+impl StepMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s { "into" => Some(Self::Into), "over" => Some(Self::Over), "out" => Some(Self::Out), _ => None }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StackFrame { pub symbol: String, pub file: String, pub line: u32 }
+
+/// One held thread. Values are copies taken when it stopped.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Stop {
+    pub id: u64,
+    /// The breakpoint's patch id, or `step`.
+    pub patch: String,
+    pub site: u32,
+    pub symbol: String,
+    pub file: String,
+    pub line: u32,
+    pub thread: String,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    pub ctx: serde_json::Map<String, serde_json::Value>,
+    /// Innermost first.
+    pub stack: Vec<StackFrame>,
+    pub unix_ms: u64,
+    /// The thread resumes by itself after this long.
+    pub resumes_in_ms: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttachedClient { pub client: String, pub controls: bool, pub since_unix_ms: u64 }
+
+/// A source file named by the site table, with the digest it was compiled from.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceFile { pub file: String, pub sha256: String }
 
 fn site_limit() -> usize { 200 }
 fn poll_max() -> usize { 500 }
@@ -191,6 +256,9 @@ pub struct PatchStatus {
     pub outside_cohort: u64,
     pub sampled_out: u64,
     pub rate_limited: u64,
+    /// Hits that ran on because this breakpoint already held a thread.
+    #[serde(default)]
+    pub passed_while_held: u64,
     pub expires_in_ms: u64,
     pub on_detach: OnDetach,
 }
@@ -262,8 +330,12 @@ pub struct BoundaryReport {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
     Hello { version: u32, build: BuildIdentity, session: String, session_expires_ms: u64 },
-    Info { build: BuildIdentity, jit: JitState, sites: usize, armed_sites: usize, patches: usize, events_dropped: u64 },
-    Sites { sites: Vec<SiteDecl>, total: usize },
+    Info { build: BuildIdentity, jit: JitState, sites: usize, armed_sites: usize, patches: usize, events_dropped: u64,
+        /// The operator started this process with breakpoints allowed.
+        #[serde(default)] breakpoints_allowed: bool,
+        #[serde(default)] held_threads: usize,
+        #[serde(default)] clients: Vec<AttachedClient> },
+    Sites { sites: Vec<SiteDecl>, total: usize, #[serde(default)] sources: Vec<SourceFile> },
     Applied { patch_id: String, sites: Vec<u32>, tier: Tier, replaced: bool },
     Removed { removed: Vec<String> },
     Patches { patches: Vec<PatchStatus> },
@@ -276,6 +348,12 @@ pub enum Reply {
     Allocation { snapshot: AllocationSnapshot },
     MutationDiagnostic { diagnostic: MutationDiagnostic },
     SemanticError { error: SemanticDebugError },
+    Identified,
+    Stops { stops: Vec<Stop> },
+    Resumed { resumed: Vec<u64> },
+    /// `None`: the thread did not reach another statement in time.
+    Stepped { stop: Option<Stop> },
+    Evaluated { value: serde_json::Value },
     Pong { session_expires_ms: u64 },
     Detached { reverted: Vec<String> },
     Error { message: String },

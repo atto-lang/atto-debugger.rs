@@ -1,19 +1,21 @@
 //! Terminal rendering of replies.
 
-use atto_debug_proto::{Event, Reply};
+use atto_debug_proto::{Event, Reply, Stop};
 use std::fmt::Write;
 
 pub fn reply(r: &Reply) -> String {
     let mut o = String::new();
     match r {
         Reply::Hello { build, session, .. } => { let _ = writeln!(o, "attached {} ({}) session {session}", build.instance, build.profile); }
-        Reply::Info { build, jit, sites, armed_sites, patches, events_dropped } => {
+        Reply::Info { build, jit, sites, armed_sites, patches, events_dropped, breakpoints_allowed, held_threads, clients } => {
             let _ = writeln!(o, "instance  {}  pid {}  boot {}", build.instance, build.pid, build.boot_id);
             let _ = writeln!(o, "build     {}  profile {}  manifest {}", build.compiler, build.profile, short(&build.static_manifest_sha256));
             let _ = writeln!(o, "sites     {sites} total, {armed_sites} armed;  patches {patches};  events dropped {events_dropped}");
             let _ = writeln!(o, "jit       {} (threshold {}, {} compiled)", if jit.enabled { "on" } else { "off" }, jit.threshold, jit.compiled_patches);
+            let _ = writeln!(o, "breaks    {}, {held_threads} thread(s) held", if *breakpoints_allowed { "allowed" } else { "off (start the process with ATTO_DEBUG_BREAK=1)" });
+            for c in clients { let _ = writeln!(o, "client    {} ({})", c.client, if c.controls { "controls" } else { "watches" }); }
         }
-        Reply::Sites { sites, total } => {
+        Reply::Sites { sites, total, .. } => {
             for s in sites {
                 let fields: Vec<String> = s.fields.iter().map(|f| format!("{}:{:?}", f.name, f.ty).to_lowercase()).collect();
                 let _ = writeln!(o, "#{:<4} {:<20} {:<28} {}:{}  [{}]", s.ordinal, s.kind.as_str(), s.symbol, s.file, s.line, fields.join(", "));
@@ -111,11 +113,33 @@ pub fn reply(r: &Reply) -> String {
                 diagnostic.allocation_id, diagnostic.site_pc, diagnostic.mutation_allowed, diagnostic.reason
             );
         }
+        Reply::Identified => { let _ = writeln!(o, "ok"); }
+        Reply::Stops { stops } => {
+            if stops.is_empty() { let _ = writeln!(o, "no thread is held"); }
+            for s in stops { o.push_str(&stop(s)); }
+        }
+        Reply::Resumed { resumed } if resumed.is_empty() => { let _ = writeln!(o, "no thread is held"); }
+        Reply::Resumed { resumed } => { let _ = writeln!(o, "resumed {}", resumed.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")); }
+        Reply::Stepped { stop: Some(s) } => o.push_str(&stop(s)),
+        Reply::Stepped { stop: None } => { let _ = writeln!(o, "the thread is running; it has not reached another statement yet (see `stops`)"); }
+        Reply::Evaluated { value } => { let _ = writeln!(o, "{value}"); }
         Reply::SemanticError { error } => { let _ = writeln!(o, "semantic error: {error}"); }
         Reply::Pong { session_expires_ms } => { let _ = writeln!(o, "pong (lease {}s)", session_expires_ms / 1000); }
         Reply::Detached { reverted } => { let _ = writeln!(o, "detached; reverted {}", if reverted.is_empty() { "nothing".into() } else { reverted.join(", ") }); }
         Reply::Error { message } => { let _ = writeln!(o, "error: {message}"); }
     }
+    o
+}
+
+const FRAMES: usize = 8;
+fn base(file: &str) -> &str { file.rsplit('/').next().unwrap_or(file) }
+
+/// A held thread, as a person reads it.
+pub fn stop(s: &Stop) -> String {
+    let mut o = format!("stop {}  {}  {}:{}  on {}  (runs on in {}s)\n", s.id, s.symbol, base(&s.file), s.line, s.thread, s.resumes_in_ms.div_ceil(1000));
+    for (k, v) in &s.fields { let _ = writeln!(o, "    {k} = {v}"); }
+    for (i, f) in s.stack.iter().take(FRAMES).enumerate() { let _ = writeln!(o, "  #{i} {}  {}:{}", f.symbol, base(&f.file), f.line); }
+    if s.stack.len() > FRAMES { let _ = writeln!(o, "  … {} more", s.stack.len() - FRAMES); }
     o
 }
 

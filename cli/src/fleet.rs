@@ -199,8 +199,26 @@ impl Fleet {
     /// idle so an operator thinking (or an agent between tool calls) does not
     /// trip the dead-man switch. Stops when `f` returns false or input ends.
     pub fn lines_with_heartbeat<R: std::io::BufRead + Send + 'static>(&mut self, input: R, mut f: impl FnMut(&mut Fleet, String) -> bool) {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || { for l in input.lines() { let Ok(l) = l else { break }; if tx.send(l).is_err() { break; } } });
+        // Bound both the in-flight line and queued input while fleet calls run.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(1);
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Read};
+            let mut input = input;
+            loop {
+                let mut line = String::new();
+                let Ok(size) = (&mut input).take(65537).read_line(&mut line) else { break };
+                if size > 65536 || !line.ends_with('\n') {
+                    break;
+                }
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         let mut last = std::time::Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_secs(5)) {

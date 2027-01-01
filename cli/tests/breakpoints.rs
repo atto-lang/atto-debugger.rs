@@ -42,7 +42,8 @@ impl Mcp {
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let (stdin, stdout) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
         let mut m = Self { child, stdin, stdout, id: 0 };
-        m.ask("initialize", json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "test-agent", "version": "1"}}));
+        m.ask("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test-agent", "version": "1"}}));
+        writeln!(m.stdin, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).unwrap();
         m
     }
     fn ask(&mut self, method: &str, params: Value) -> Value {

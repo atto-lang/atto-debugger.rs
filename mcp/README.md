@@ -20,11 +20,14 @@ Leave the target out when only one Atto process is listening (`atto-debug ps` li
 | Tool | What it does |
 | --- | --- |
 | `debug_source` | Source lines, marking where a breakpoint can be set, and whether the file still matches the build |
+| `debug_resolve_breakpoint` | Whether FILE and LINE name exactly one place in each attached build. Sets nothing |
 | `debug_break` | Sets a breakpoint, optionally with a condition. With `wait_ms` it also returns the thread that stopped, with its variables and call stack |
 | `debug_stops` | Threads held now, or waits for the next one |
 | `debug_eval` | Up to 32 read-only expressions over a held thread's variables |
 | `debug_step` | Runs to the next statement: `over`, `into` or `out` |
 | `debug_resume` | Lets one thread, or all of them, run on |
+
+The server follows the MCP handshake strictly: it refuses tool calls before `notifications/initialized`, unknown arguments and wrong types. Set `ATTO_DEBUG_MCP_TENANT_VM` on the host to pin the inspection tools to one TenantVM.
 
 The process must be started with `ATTO_DEBUG_BREAK=1`. When the agent disconnects, its breakpoints are removed and every held thread runs on.
 

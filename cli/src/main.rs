@@ -150,6 +150,9 @@ fn run_line(fleet: &mut Fleet, line: &str, plan: &Rollout, out: &mut impl Write)
         Ok(Cmd::Follow(d)) => follow(fleet, d, out),
         Ok(Cmd::Sleep(d)) => std::thread::sleep(d),
         Ok(Cmd::Held { instance, req }) => { let _ = write!(out, "{}", ops::held_text(fleet, instance.as_deref(), req)); }
+        Ok(Cmd::Resolve(file, line)) => {
+            let _ = writeln!(out, "{}", ops::resolve(fleet, &file, line));
+        }
         Ok(Cmd::Req(req)) => {
             let detach = matches!(req, atto_debug_proto::Request::Detach);
             let _ = write!(out, "{}", ops::exec_text(fleet, req, plan));

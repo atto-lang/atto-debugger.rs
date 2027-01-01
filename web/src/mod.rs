@@ -172,6 +172,10 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
             let cmd = v["command"].as_str().unwrap_or("");
             let parsed = commands::parse(cmd);
             let out = match parsed {
+                Ok(Cmd::Resolve(file, line)) => {
+                    let mut f = st.fleet.lock().unwrap();
+                    json!({"text": ops::resolve(&mut f, &file, line).to_string()})
+                }
                 Ok(Cmd::Req(req)) => {
                     if st.config.read_only && ops::is_mutation(&req) {
                         json!({"error": READ_ONLY})

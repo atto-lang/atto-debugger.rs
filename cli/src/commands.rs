@@ -18,6 +18,7 @@ pub enum Cmd {
     Req(Request),
     /// One held thread. The instance is needed only when several are attached.
     Held { instance: Option<String>, req: Request },
+    Resolve(String, u32),
     Follow(std::time::Duration),
     Sleep(std::time::Duration),
     Help,
@@ -28,6 +29,7 @@ pub const HELP: &str = "\
 commands:
   info                                 build identity, jit state, armed sites
   sites [SELECTOR]                     list probe sites (#N, FILE:LINE, id:X, fn:GLOB, kind:K, file:GLOB)
+  resolve FILE LINE                    find exact breakpoint candidates on each attached build
   trace SELECTOR[,SELECTOR] [OPTS]     emit events with the site's declared fields
   log SELECTOR \"TEMPLATE\" [level L] [OPTS]  add a log statement at runtime ({field}, {ctx.user})
   count SELECTOR [OPTS]                count matches only
@@ -85,6 +87,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         s.ok_or(format!("{what} needs a number"))?.parse::<u64>().map_err(|_| format!("bad {what}"))
     };
     if let Some(held) = held_command(&words, &raws)? { return Ok(held); }
+    if let ["resolve", file, source_line] = words.as_slice() {
+        let line = source_line.parse::<u32>().map_err(|_| "invalid source line")?;
+        if line == 0 || file.is_empty() || file.len() > 4096 { return Err("expected FILE LINE".into()); }
+        return Ok(Cmd::Resolve((*file).to_string(), line));
+    }
     Ok(Cmd::Req(match words.as_slice() {
         [] | ["help"] | ["?"] => return Ok(Cmd::Help),
         ["quit"] | ["exit"] | ["q"] => return Ok(Cmd::Quit),

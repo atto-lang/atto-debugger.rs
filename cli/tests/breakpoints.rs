@@ -160,3 +160,20 @@ fn web_console_modes() {
     let source = http(&web, "GET", "/api/source?instance=web-break&file=%2Fetc%2Fpasswd", "");
     assert!(source["source"].is_null(), "{source}");
 }
+
+#[test]
+fn a_looked_up_line_is_the_line_that_break_uses() {
+    let (_d, endpoint) = demo("resolve", true);
+    let mut agent = Mcp::start(&[&endpoint]);
+    let sites = agent.call("debug_sites", json!({"selector": "fn:Worker.respond"})).unwrap();
+    let site = &sites["instances"][0]["reply"]["sites"][0];
+    let (path, line) = (site["file"].as_str().unwrap(), &site["line"]);
+    // Both the whole path and the file name alone find it.
+    for file in [path, path.rsplit('/').next().unwrap()] {
+        let found = agent.call("debug_resolve_breakpoint", json!({"file": file, "line": line})).unwrap();
+        let instance = &found["instances"][0];
+        assert_eq!((&instance["status"], &instance["sites"][0]["ordinal"]), (&json!("exact"), &site["ordinal"]), "{found}");
+    }
+    let none = agent.call("debug_resolve_breakpoint", json!({"file": path, "line": 99_999})).unwrap();
+    assert_eq!(none["instances"][0]["status"], "unavailable");
+}

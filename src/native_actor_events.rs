@@ -1,4 +1,5 @@
-//! Reads `atto-actor-events-v2` (and v1, which had no statements): what the general actors of a native program did.
+//! Reads `atto-actor-events-v3` (and v2, which did not say why something failed, and v1,
+//! which had no statements): what the general actors of a native program did.
 //! The shared runtime of atto-source.llvm and atto-source.cranelift writes it
 //! (its docs/ACTOR_EVENTS_V1.md). A file that breaks a promise of that format is
 //! refused as a whole. What a full buffer dropped is unknown here, never zero.
@@ -7,7 +8,7 @@ use std::fmt::Write;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, Read};
 
-const VERSIONS: [&str; 2] = ["atto-actor-events-v1", "atto-actor-events-v2"];
+const VERSIONS: [&str; 3] = ["atto-actor-events-v1", "atto-actor-events-v2", "atto-actor-events-v3"];
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +18,18 @@ use ActorEventKind::*;
 pub(crate) const KINDS: [(&str, ActorEventKind); 8] = [("spawn", Spawn), ("send", Send), ("receive", Receive),
     ("panic_notice", PanicNotice), ("restart", Restart), ("stop", Stop), ("cancel", Cancel),
     ("mailbox_pressure", MailboxPressure)];
+
+/// Why a turn or a hook failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureReason { Throw, Raise, Panic, Overflow, DivisionByZero, ShiftCount, OutOfBounds, Other }
+
+/// As the file names a reason, and as it is shown.
+const REASONS: [(&str, FailureReason, &str); 8] = [
+    ("throw", FailureReason::Throw, "uncaught throw!"), ("raise", FailureReason::Raise, "uncaught raise!"),
+    ("panic", FailureReason::Panic, "panic!"), ("overflow", FailureReason::Overflow, "integer overflow"),
+    ("division_by_zero", FailureReason::DivisionByZero, "division by zero"),
+    ("shift_count", FailureReason::ShiftCount, "shift count out of range"),
+    ("out_of_bounds", FailureReason::OutOfBounds, "index out of bounds"), ("other", FailureReason::Other, "unclassified")];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActorEvent {
@@ -30,8 +43,10 @@ pub struct ActorEvent {
     pub peer: Option<u64>,
     /// The number of the message in the receiver's mailbox.
     pub mail: Option<u64>,
-    /// The statement that spawned or sent, as a row of the image's list.
+    /// The statement that spawned, sent or failed, as a row of the image's list.
     pub site: Option<u64>,
+    /// Of a `PanicNotice`, if the program was compiled for debugging.
+    pub reason: Option<FailureReason>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,8 +153,8 @@ pub fn read_actor_events(reader: impl BufRead) -> Result<ActorEvents, String> {
     let body = text.strip_suffix('\n').ok_or("the file is not complete")?;
     let mut lines = body.split('\n').enumerate().map(|(n, line)| (n + 1, line));
     let version = lines.next().and_then(|(_, line)| VERSIONS.iter().position(|v| *v == line));
-    let version = version.ok_or("line 1 is not `atto-actor-events-v2`")?;
-    let mut reading = Reading { sited: version > 0, ..Reading::default() };
+    let version = version.ok_or("line 1 is not `atto-actor-events-v3`")?;
+    let mut reading = Reading { sited: version > 0, reasoned: version > 1, ..Reading::default() };
     for (number, line) in lines {
         reading.line(line).map_err(|e| format!("line {number}: {e}"))?;
     }
@@ -148,8 +163,10 @@ pub fn read_actor_events(reader: impl BufRead) -> Result<ActorEvents, String> {
 
 #[derive(Default)]
 struct Reading {
-    /// Version 2: images have lists and events have statements.
+    /// Since version 2: images have lists and events have statements.
     sited: bool,
+    /// Since version 3: a failure has a reason and a statement.
+    reasoned: bool,
     images: BTreeMap<u64, CodeImage>,
     actors: BTreeMap<u64, RecordedActor>,
     /// Events that the `actor` lines announce and that have not come yet.
@@ -170,11 +187,16 @@ impl Reading {
         match fields.as_slice() {
             ["actor", id, name, kept, dropped] => self.actor(decimal(id)?, name, decimal(kept)?, decimal(dropped)?),
             ["image", id, sha256, sites] if self.sited => self.image(decimal(id)?, sha256, sites),
-            ["event", sequence, actor, incarnation, image, kind, peer, mail, site @ ..] if site.len() == usize::from(self.sited) => {
+            ["event", sequence, actor, incarnation, image, kind, peer, mail, more @ ..]
+                if more.len() == usize::from(self.sited) + usize::from(self.reasoned) => {
                 let kind = KINDS.iter().find(|(name, _)| name == kind).ok_or("unknown kind of event")?.1;
+                let reason = match more.get(1) {
+                    None | Some(&"-") => None,
+                    Some(reason) => Some(REASONS.iter().find(|(name, ..)| name == reason).ok_or("unknown reason of a failure")?.1),
+                };
                 self.event(ActorEvent { sequence: decimal(sequence)?, actor: decimal(actor)?,
                     incarnation: decimal(incarnation)?, image: decimal(image)?, kind, peer: optional(peer)?, mail: optional(mail)?,
-                    site: site.first().map_or(Ok(None), |site| optional(site))? })
+                    site: more.first().map_or(Ok(None), |site| optional(site))?, reason })
             }
             ["end", count] => {
                 self.ended = true;
@@ -205,7 +227,7 @@ impl Reading {
     }
 
     fn event(&mut self, event: ActorEvent) -> Result<(), String> {
-        let ActorEvent { sequence, actor: id, incarnation, image, kind, peer, mail, site } = event;
+        let ActorEvent { sequence, actor: id, incarnation, image, kind, peer, mail, site, reason } = event;
         // Without drops the numbers have no gaps; with them, no more than were dropped.
         let kept = self.events.len() as u64;
         if self.events.last().is_some_and(|last| last.sequence >= sequence) || sequence - kept.min(sequence) > self.dropped {
@@ -218,9 +240,11 @@ impl Reading {
         }
         let code = self.images.get(&image);
         if self.sited && code.is_none() { return Err("the code image is not listed".into()); }
-        if site.is_some() && (peer.is_none() || code.is_none_or(|code| code.sites.is_none())) {
+        let failed = self.reasoned && kind == PanicNotice;
+        if site.is_some() && (!(peer.is_some() || failed) || code.is_none_or(|code| code.sites.is_none())) {
             return Err("the event cannot have a statement".into());
         }
+        if reason.is_some() != (failed && site.is_some()) { return Err("a failure has both a statement and a reason, or none".into()); }
         if id == 0 && peer.is_none() { return Err("main is no actor".into()); }
         let before = self.last.insert(id, kind);
         if matches!(before, Some(Stop | Cancel)) { return Err("the actor had ended".into()); }
@@ -303,7 +327,7 @@ impl ActorEvents {
     }
 
     /// The events in order. With `only`, what this actor did and what others did to it.
-    /// With `sites`, where the program spawned and sent.
+    /// With `sites`, where the program spawned, sent and failed.
     pub fn timeline(&self, only: Option<u64>, sites: &[ActorSites]) -> Result<String, String> {
         if sites.iter().any(|list| !self.images.values().any(|image| image.sites.as_ref() == Some(&list.id))) {
             return Err("a map belongs to another program than this recording".into());
@@ -326,7 +350,10 @@ impl ActorEvents {
                 }
                 Receive => format!("receive {mail}"),
                 MailboxPressure => format!("refused by the full mailbox of {peer}"),
-                PanicNotice => "failed".into(),
+                PanicNotice => match REASONS.iter().find(|(_, reason, _)| Some(*reason) == e.reason) {
+                    Some((_, _, why)) => format!("failed: {why}"),
+                    None => "failed".into(),
+                },
                 Restart => format!("restart as incarnation {}", e.incarnation),
                 Stop => "stop".into(),
                 Cancel => "cancelled".into(),

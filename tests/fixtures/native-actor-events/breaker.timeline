@@ -1,0 +1,70 @@
+0	main	spawn Breaker#1	breaker.atto:75:5
+1	main	send 0 to Breaker#1	breaker.atto:76:12
+2	main	spawn Breaker#2	breaker.atto:75:5
+3	main	send 0 to Breaker#2	breaker.atto:76:12
+4	main	spawn Breaker#3	breaker.atto:75:5
+5	main	send 0 to Breaker#3	breaker.atto:76:12
+6	main	spawn Breaker#4	breaker.atto:75:5
+7	main	send 0 to Breaker#4	breaker.atto:76:12
+8	main	spawn Breaker#5	breaker.atto:75:5
+9	main	send 0 to Breaker#5	breaker.atto:76:12
+10	main	spawn Breaker#6	breaker.atto:75:5
+11	main	send 0 to Breaker#6	breaker.atto:76:12
+12	main	spawn Breaker#7	breaker.atto:75:5
+13	main	send 0 to Breaker#7	breaker.atto:76:12
+14	main	spawn Breaker#8	breaker.atto:75:5
+15	main	send 0 to Breaker#8	breaker.atto:76:12
+16	main	spawn Breaker#9	breaker.atto:75:5
+17	main	send 0 to Breaker#9	breaker.atto:76:12
+18	main	spawn Breaker#10	breaker.atto:75:5
+19	main	send 0 to Breaker#10	breaker.atto:76:12
+20	main	spawn Breaker#11	breaker.atto:75:5
+21	main	send 0 to Breaker#11	breaker.atto:76:12
+22	main	spawn Breaker#12	breaker.atto:75:5
+23	main	send 0 to Breaker#12	breaker.atto:76:12
+24	Breaker#1	receive 0
+25	Breaker#2	receive 0
+26	Breaker#2	failed: panic!	breaker.atto:33:7
+27	Breaker#2	restart as incarnation 2
+28	Breaker#3	receive 0
+29	Breaker#3	failed: division by zero	breaker.atto:4:3
+30	Breaker#3	restart as incarnation 2
+31	Breaker#4	receive 0
+32	Breaker#4	failed: uncaught throw!	breaker.atto:11:5
+33	Breaker#4	restart as incarnation 2
+34	Breaker#5	receive 0
+35	Breaker#5	failed: uncaught raise!	breaker.atto:42:7
+36	Breaker#5	restart as incarnation 2
+37	Breaker#6	receive 0
+38	Breaker#6	failed: index out of bounds	breaker.atto:7:3
+39	Breaker#6	restart as incarnation 2
+40	Breaker#7	receive 0
+41	Breaker#7	failed: integer overflow	breaker.atto:21:5
+42	Breaker#7	restart as incarnation 2
+43	Breaker#8	receive 0
+44	Breaker#8	failed: shift count out of range	breaker.atto:52:7
+45	Breaker#8	restart as incarnation 2
+46	Breaker#9	receive 0
+47	Breaker#9	failed: division by zero	breaker.atto:56:12
+48	Breaker#9	restart as incarnation 2
+49	Breaker#10	receive 0
+50	Breaker#10	failed: division by zero	breaker.atto:28:5
+51	Breaker#10	restart as incarnation 2
+52	Breaker#11	receive 0
+53	Breaker#11	failed: unclassified	breaker.atto:16:3
+54	Breaker#11	restart as incarnation 2
+55	Breaker#12	receive 0
+56	Breaker#12	failed: index out of bounds	breaker.atto:68:13
+57	Breaker#12	restart as incarnation 2
+58	Breaker#12	stop
+59	Breaker#11	stop
+60	Breaker#10	stop
+61	Breaker#9	stop
+62	Breaker#8	stop
+63	Breaker#7	stop
+64	Breaker#6	stop
+65	Breaker#5	stop
+66	Breaker#4	stop
+67	Breaker#3	stop
+68	Breaker#2	stop
+69	Breaker#1	stop

@@ -40,6 +40,19 @@ fn every_event_names_the_build_and_its_site() {
     assert!(id(&other, 2) == id(&made, 2) && id(&other, 3) != id(&made, 3));
 }
 
+/// Where an actor failed leads to AttoIndex too.
+#[test]
+fn a_failure_names_its_site() {
+    let made = capture(fixture!("breaker.tsv"), fixture!("breaker.receipt.json"), fixture!("breaker.map.json"), fixture!("breaker.pins.json")).unwrap();
+    let failed: Vec<_> = made.events.lines().filter(|line| line.contains("\tpanic_notice\t"))
+        .map(|line| line.rsplit('\t').next().unwrap()).collect();
+    assert_eq!(failed.len(), 11);
+    for (key, times) in [("halve/2/site/0", 1), ("pick/2/site/0", 1), ("Box.grow/1/site/0", 1), ("main/0/site/0", 0)] {
+        let row = made.probe_map.lines().find(|line| line.ends_with(&format!("\tbreaker.atto\t{key}"))).unwrap();
+        assert_eq!(failed.iter().filter(|site| row.starts_with(&format!("{site}\t"))).count(), times, "{key}");
+    }
+}
+
 /// The library that resolves probes accepts the map, and asks the index for the site.
 #[cfg(feature = "artifact-binding")]
 #[test]

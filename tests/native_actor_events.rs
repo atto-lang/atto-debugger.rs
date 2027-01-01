@@ -1,7 +1,8 @@
 //! The reader of actor events, on files that compiled programs wrote: version 1
 //! from guests of atto-source.llvm (family, pressure) and atto-source.cranelift
-//! (failures), and version 2 from atto-source.cranelift, with its map (slots).
-use atto_debugger::{read_actor_events, ActorSites, ActorState};
+//! (failures), and from atto-source.cranelift, with their maps, version 2 (slots)
+//! and version 3 (breaker, whose actors fail in every way).
+use atto_debugger::{read_actor_events, ActorEventKind, ActorSites, ActorState, FailureReason::*};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -10,6 +11,8 @@ const FAILURES: &str = include_str!("fixtures/native-actor-events/failures.tsv")
 const PRESSURE: &str = include_str!("fixtures/native-actor-events/pressure.tsv");
 
 const SLOTS: &str = include_str!("fixtures/native-actor-events/slots.tsv");
+const BREAKER: &str = include_str!("fixtures/native-actor-events/breaker.tsv");
+const BREAKER_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/breaker.map.json");
 const MAP: &str = include_str!("fixtures/native-actor-events/slots.map.json");
 const MAP_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/slots.map.json");
 
@@ -33,6 +36,7 @@ fn prints_what_the_actors_did() {
         (&["actor-timeline", "4"], FAMILY, include_str!("fixtures/native-actor-events/family.timeline-4")),
         (&["actors"], SLOTS, include_str!("fixtures/native-actor-events/slots.actors")),
         (&["actor-timeline", "--sites", MAP_PATH], SLOTS, include_str!("fixtures/native-actor-events/slots.timeline")),
+        (&["actor-timeline", "--sites", BREAKER_MAP], BREAKER, include_str!("fixtures/native-actor-events/breaker.timeline")),
     ] {
         assert_eq!(cli(args, input), (0, expected.into(), String::new()), "{args:?}");
     }
@@ -86,7 +90,7 @@ fn a_map_must_be_the_one_of_the_recording() {
 
 #[test]
 fn a_damaged_file_is_refused() {
-    for text in [FAMILY, FAILURES, PRESSURE, SLOTS] {
+    for text in [FAMILY, FAILURES, PRESSURE, SLOTS, BREAKER] {
         let lines: Vec<_> = text.lines().collect();
         let join = |lines: &[&str]| lines.join("\n") + "\n";
         assert!(!refused(&join(&lines)));
@@ -114,6 +118,7 @@ fn impossible_events_are_refused() {
     for (from, to) in [
         ("actor-events-v1\n", "actor-events-v2\n"), // has no statements
         ("actor-events-v1\n", "actor-events-v3\n"),
+        ("actor-events-v1\n", "actor-events-v4\n"),
         ("actor\t4\tChild\t3\t0", "actor\t4\tCh\u{1b}ild\t3\t0"),       // would reach the terminal
         ("actor\t4\tChild\t3\t0", "actor\t4\tChild\t4\t0"),
         ("actor\t0\tmain", "actor\t7\tmain"),
@@ -148,6 +153,29 @@ fn statements_need_a_list_and_a_call() {
         assert!(SLOTS.contains(from), "{from:?}");
         assert!(refused(&SLOTS.replacen(from, to, 1)), "{to:?}");
     }
+}
+
+#[test]
+fn a_failure_has_a_reason_and_a_statement_or_neither() {
+    let failures: Vec<_> = read_actor_events(BREAKER.as_bytes()).unwrap().events.into_iter()
+        .filter(|event| event.kind == ActorEventKind::PanicNotice).collect();
+    assert!(failures.len() == 11 && failures.iter().all(|event| event.site.is_some()));
+    for reason in [Throw, Raise, Panic, Overflow, DivisionByZero, ShiftCount, OutOfBounds, Other] {
+        assert!(failures.iter().any(|event| event.reason == Some(reason)), "{reason:?}");
+    }
+    let line = BREAKER.lines().find(|line| line.ends_with("\toverflow")).unwrap();
+    let start = line.split("\tpanic_notice\t").next().unwrap();
+    let with = |end: &str| BREAKER.replacen(line, &format!("{start}\t{end}"), 1);
+    // The guest may have said nothing.
+    let silent = with("panic_notice\t-\t-\t-\t-");
+    assert!(read_actor_events(silent.as_bytes()).unwrap().timeline(None, &[]).unwrap().contains("\tfailed\n"));
+    for end in ["panic_notice\t-\t-\t0\t-", "panic_notice\t-\t-\t-\toverflow", "panic_notice\t-\t-\t0\tboredom",
+        "panic_notice\t-\t-\t0", "panic_notice\t-\t-\t0\t", "stop\t-\t-\t-\toverflow", "stop\t-\t-\t0\t-"] {
+        assert!(refused(&with(end)), "{end:?}");
+    }
+    // Version 2 knew no statement of a failure.
+    let old = SLOTS.replacen("receive\t-\t0\t-", "panic_notice\t-\t-\t0", 1);
+    assert!(old != SLOTS && refused(&old));
 }
 
 #[test]

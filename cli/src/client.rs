@@ -70,3 +70,28 @@ impl Client {
         }
     }
 }
+
+impl Client {
+    /// Optional ADP v1 checkout extension, negotiated on this connection.
+    pub fn breakpoint(&mut self, op: &str, file: &str, line: u32) -> Result<serde_json::Value, String> {
+        use serde_json::{json, Value};
+        if !self.session.starts_with("bp1-") {
+            return Err("runtime did not grant cooperative breakpoint control".into());
+        }
+        let id = self.next;
+        self.next += 1;
+        let req = json!({"id":id,"method":"breakpoint","params":{
+            "op":op,"file":file,"line":line,"boot":self.build.boot_id,
+            "manifest":self.build.static_manifest_sha256
+        }});
+        write_frame(&mut self.w, &req).map_err(|e| e.to_string())?;
+        let reply: Option<Value> = read_frame(&mut self.r).map_err(|e| e.to_string())?;
+        let v = reply.ok_or("breakpoint connection closed")?;
+        if v["id"] != id { return Err("breakpoint reply id mismatch".into()); }
+        match v["type"].as_str() {
+            Some("breakpoint") if v["state"].is_object() => Ok(v["state"].clone()),
+            Some("error") => Err(v["message"].as_str().unwrap_or("breakpoint rejected").into()),
+            _ => Err("unexpected breakpoint response".into()),
+        }
+    }
+}

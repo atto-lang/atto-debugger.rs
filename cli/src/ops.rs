@@ -99,3 +99,15 @@ pub fn resolve(fleet: &mut Fleet, file: &str, line: u32) -> Value {
     }
     json!({"instances":instances,"file":file,"line":line,"armed":false})
 }
+
+pub fn breakpoint(fleet: &mut Fleet, cmd: crate::commands::Breakpoint) -> Result<Value, String> {
+    use crate::commands::Breakpoint::*;
+    if fleet.members.len() != 1 { return Err("attach exactly one runtime".into()); }
+    let client = fleet.members[0].client.as_mut().map_err(|e| e.to_string())?;
+    match cmd {
+        Arm(file, line) => client.breakpoint("arm", &file, line),
+        Inspect => client.breakpoint("inspect", "", 0),
+        Resume => client.breakpoint("resume", "", 0),
+        Clear => client.breakpoint("clear", "", 0),
+    }
+}

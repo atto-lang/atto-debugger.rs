@@ -10,4 +10,10 @@ Use `resolve demo.atto 4` in the attach prompt or web command field. MCP clients
 4. On a match, park the selected continuation at a verified safe point. Release scheduler resources before waiting. Do not suspend a critical section, hold a borrow through an invalid lifetime or freeze an entire concurrent actor.
 5. Expose a redacted immutable snapshot and a one-use continuation identity. Resume once on authorization, disconnect, expiry or diagnostic supervisor failure. The target runtime owns the deadline independently of the diagnostic actor.
 
-The current live checkout supplies its own opt-in arm and resume tools. This resolver adds discovery only. No arbitrary program injection, caller-supplied native code or guest JIT is required.
+## Checkout extension implemented here
+
+Start the checkout with ADP_PORT and an ephemeral ATTO_ADP_CONTROL_TOKEN. Provide the same value through ATTO_DEBUG_TOKEN to the client. The loopback demo advertises control with a bp1- session prefix after authentication. A connection owns at most one one-shot stop. Each breakpoint request includes the boot ID and catalog digest from hello. Other agents retain normal ADP operations.
+
+In a persistent attach prompt or writable web command field run `break demos/02-agent-debug/debug.probe.atto 4` on the rs build, then `stopped` and `resume`. Use `clear-break` before a hit. MCP requires --allow-mutation and exposes debug_set_breakpoint, debug_stopped, debug_continue and debug_clear_breakpoint. Keep the client connected. The checkout worker releases on disconnect or a 30 second pause timeout. Closing a web tab leaves the web server attached.
+
+The demo parks a dedicated worker at declared sites. General scheduler continuation parking and the supervised runtime actor above remain proposed.

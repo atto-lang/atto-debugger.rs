@@ -13,7 +13,11 @@
 use atto_debug_proto::{Action, Cohort, OnDetach, PatchSpec, Request, SiteKind, SiteSelector};
 
 #[derive(Debug)]
+pub enum Breakpoint { Arm(String, u32), Inspect, Resume, Clear }
+
+#[derive(Debug)]
 pub enum Cmd {
+    Control(Breakpoint),
     Req(Request),
     Resolve(String, u32),
     Follow(std::time::Duration),
@@ -25,6 +29,8 @@ pub enum Cmd {
 pub const HELP: &str = "\
 commands:
   info                                 build identity, jit state, armed sites
+  break FILE LINE                      arm one exact site on an enrolled runtime
+  stopped | resume | clear-break       inspect, resume or cancel your one-shot stop
   resolve FILE LINE                    find exact breakpoint candidates on each attached build
   sites [SELECTOR]                     list probe sites (#N, id:X, fn:GLOB, kind:K, file:GLOB)
   trace SELECTOR[,SELECTOR] [OPTS]     emit events with the site's declared fields
@@ -77,9 +83,10 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
     let num = |s: Option<&&str>, what: &str| -> Result<u64, String> {
         s.ok_or(format!("{what} needs a number"))?.parse::<u64>().map_err(|_| format!("bad {what}"))
     };
-    if let ["resolve", file, source_line] = words.as_slice() {
+    if let ["resolve" | "break", file, source_line] = words.as_slice() {
         let line = source_line.parse::<u32>().map_err(|_| "invalid source line")?;
         if line == 0 || file.is_empty() || file.len() > 4096 { return Err("expected FILE LINE".into()); }
+        if words[0] == "break" { return Ok(Cmd::Control(Breakpoint::Arm((*file).into(), line))); }
         return Ok(Cmd::Resolve((*file).to_string(), line));
     }
     Ok(Cmd::Req(match words.as_slice() {
@@ -88,6 +95,9 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ["follow"] => return Ok(Cmd::Follow(std::time::Duration::from_secs(30))),
         ["follow", n] => return Ok(Cmd::Follow(std::time::Duration::from_secs(num(Some(n), "seconds")?))),
         ["sleep", n] => return Ok(Cmd::Sleep(std::time::Duration::from_millis((n.parse::<f64>().map_err(|_| "bad seconds")? * 1000.0) as u64))),
+        ["stopped"] => return Ok(Cmd::Control(Breakpoint::Inspect)),
+        ["resume"] => return Ok(Cmd::Control(Breakpoint::Resume)),
+        ["clear-break"] => return Ok(Cmd::Control(Breakpoint::Clear)),
         ["info"] => Request::Info,
         ["sites"] => Request::Sites { filter: None, limit: 200 },
         ["sites", sel] => Request::Sites { filter: Some(SiteSelector::parse(sel)?), limit: 200 },

@@ -1,8 +1,8 @@
 //! The reader of actor events, on files that compiled programs wrote: version 1
 //! from guests of atto-source.llvm (family, pressure) and atto-source.cranelift
 //! (failures), and from atto-source.cranelift, with their maps, version 2 (slots)
-//! version 3 (breaker, whose actors fail in every way) and version 4 (catches,
-//! whose actor goes on from failures).
+//! version 3 (breaker, whose actors fail in every way), version 4 (catches,
+//! whose actor goes on from failures) and version 5 (waits).
 use atto_debugger::{read_actor_events, ActorEventKind, ActorSites, ActorState, FailureReason::*};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -18,6 +18,8 @@ const MAIN_FAILS: &str = include_str!("fixtures/native-actor-events/main-fails.t
 const MAIN_FAILS_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/main-fails.map.json");
 const CATCHES: &str = include_str!("fixtures/native-actor-events/catches.tsv");
 const CATCHES_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/catches.map.json");
+const WAITS: &str = include_str!("fixtures/native-actor-events/waits.tsv");
+const WAITS_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/waits.map.json");
 const MAP: &str = include_str!("fixtures/native-actor-events/slots.map.json");
 const MAP_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/slots.map.json");
 
@@ -45,6 +47,8 @@ fn prints_what_the_actors_did() {
         (&["actor-timeline", "--sites", MAIN_FAILS_MAP], MAIN_FAILS, include_str!("fixtures/native-actor-events/main-fails.timeline")),
         (&["actor-timeline", "--sites", CATCHES_MAP], CATCHES, include_str!("fixtures/native-actor-events/catches.timeline")),
         (&["actors"], CATCHES, include_str!("fixtures/native-actor-events/catches.actors")),
+        (&["actor-timeline", "--sites", WAITS_MAP], WAITS, include_str!("fixtures/native-actor-events/waits.timeline")),
+        (&["actors"], WAITS, include_str!("fixtures/native-actor-events/waits.actors")),
         (&["actors"], MAIN_FAILS, include_str!("fixtures/native-actor-events/main-fails.actors")),
     ] {
         assert_eq!(cli(args, input), (0, expected.into(), String::new()), "{args:?}");
@@ -195,6 +199,46 @@ fn a_catch_names_where_it_began_and_is_no_failure() {
     let old: String = CATCHES.replacen("-v4", "-v3", 1).lines()
         .map(|line| if line.starts_with("event") { line.rsplit_once('\t').unwrap().0.to_owned() + "\n" } else { format!("{line}\n") }).collect();
     assert!(refused(&old));
+}
+
+#[test]
+fn a_wait_begins_once_and_ends_once() {
+    let log = read_actor_events(WAITS.as_bytes()).unwrap();
+    let count = |kind| log.events.iter().filter(|e| e.kind == kind).count();
+    assert_eq!((count(ActorEventKind::Suspend), count(ActorEventKind::Resume)), (15, 15));
+    let (suspend, resume) = ("event\t8\t1\t1\t1\tsuspend\t-\t0\t1\t-\t-", "event\t14\t1\t1\t1\tresume\t-\t1\t1\t-\t-");
+    for (from, to, wrong) in [
+        (suspend, "event\t8\t1\t1\t1\tsuspend\t-\t0\t-\t-\t-", false), // the program did not say
+        (suspend, "event\t8\t1\t1\t1\tsuspend\t-\t1\t1\t-\t-", true), // not received yet
+        (suspend, "event\t8\t1\t1\t1\tresume\t-\t0\t1\t-\t-", true),
+        (suspend, "event\t8\t1\t1\t1\tsuspend\t1\t0\t1\t-\t-", true),
+        (suspend, "event\t8\t1\t1\t1\tsuspend\t-\t0\t1\tthrow\t-", true),
+        (suspend, "event\t8\t1\t1\t1\tsuspend\t-\t0\t1\t-\t1", true),
+        (resume, "event\t14\t1\t1\t1\tresume\t-\t2\t1\t-\t-", true),
+        (resume, "event\t14\t1\t1\t1\tsuspend\t-\t1\t1\t-\t-", true),
+        ("event\t4\t0\t1\t1\tsuspend\t-\t-", "event\t4\t0\t1\t1\tsuspend\t-\t0", true), // main has no messages
+        ("-v5", "-v4", true),
+    ] {
+        assert!(WAITS.contains(from), "{from:?}");
+        assert_eq!(refused(&WAITS.replacen(from, to, 1)), wrong, "{to:?}");
+    }
+    // What dropped the start of a wait still has its end.
+    let late = WAITS.replacen("Worker\t31\t0", "Worker\t29\t2", 1);
+    let late: String = late.lines().filter(|line| !line.starts_with("event\t5\t") && !line.starts_with("event\t8\t"))
+        .map(|line| line.replace("end\t39", "end\t37") + "\n").collect();
+    assert!(!refused(&late));
+}
+
+/// A wait that was given up is no longer there after a restart.
+#[test]
+fn a_restart_gives_up_the_waits_of_an_actor() {
+    let text = format!("atto-actor-events-v5\nimage\t1\t{}\t-\nactor\t0\tmain\t3\t0\nactor\t1\tA\t8\t0\n", "a".repeat(64)) +
+        &["0\t0\t1\t1\tspawn\t1\t-", "1\t0\t1\t1\tsend\t1\t0", "2\t0\t1\t1\tsend\t1\t1", "3\t1\t1\t1\treceive\t-\t0", "4\t1\t1\t1\tsuspend\t-\t0",
+          "5\t1\t1\t1\treceive\t-\t1", "6\t1\t1\t1\tpanic_notice\t-\t-", "7\t1\t2\t1\trestart\t-\t-", "8\t1\t2\t1\tsuspend\t-\t-",
+          "9\t1\t2\t1\tresume\t-\t-", "10\t1\t2\t1\tstop\t-\t-"].map(|event| format!("event\t{event}\t-\t-\t-\n")).concat() + "end\t11\n";
+    let shown = read_actor_events(text.as_bytes()).unwrap().timeline(Some(1), &[]).unwrap();
+    assert!(shown.contains("4\tA#1\twaits in receive 0, never went on\n") && shown.contains("8\tA#1\twaits\n"), "{shown}");
+    assert!(refused(&text.replacen("resume\t-\t-", "resume\t-\t0", 1)));
 }
 
 #[test]

@@ -34,7 +34,9 @@
     "cancel",
     "mailbox_pressure",
     "scheduler_delay",
-    "catch"
+    "catch",
+    "suspend",
+    "resume"
   ],
   "evidence": {
     "provenance": "unverified",

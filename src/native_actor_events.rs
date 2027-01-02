@@ -1,4 +1,4 @@
-//! Reads `atto-actor-events-v4` (and v3, which did not say what was caught, v2, which
+//! Reads `atto-actor-events-v5` (and v4, which did not say what waited, v3, which did not say what was caught, v2, which
 //! did not say why something failed, and v1, which had no statements): what the general actors of a native program did.
 //! The shared runtime of atto-source.llvm and atto-source.cranelift writes it
 //! (its docs/ACTOR_EVENTS_V1.md). A file that breaks a promise of that format is
@@ -8,16 +8,17 @@ use std::fmt::Write;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, Read};
 
-const VERSIONS: [&str; 4] = ["atto-actor-events-v1", "atto-actor-events-v2", "atto-actor-events-v3", "atto-actor-events-v4"];
+const VERSIONS: [&str; 5] = ["atto-actor-events-v1", "atto-actor-events-v2", "atto-actor-events-v3", "atto-actor-events-v4", "atto-actor-events-v5"];
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActorEventKind { Spawn, Send, Receive, PanicNotice, Restart, Stop, Cancel, MailboxPressure, Catch }
+pub enum ActorEventKind { Spawn, Send, Receive, PanicNotice, Restart, Stop, Cancel, MailboxPressure, Catch, Suspend, Resume }
 use ActorEventKind::*;
 
-pub(crate) const KINDS: [(&str, ActorEventKind); 9] = [("spawn", Spawn), ("send", Send), ("receive", Receive),
+pub(crate) const KINDS: [(&str, ActorEventKind); 11] = [("spawn", Spawn), ("send", Send), ("receive", Receive),
     ("panic_notice", PanicNotice), ("restart", Restart), ("stop", Stop), ("cancel", Cancel),
-    ("mailbox_pressure", MailboxPressure), ("catch", Catch)];
+    ("mailbox_pressure", MailboxPressure), ("catch", Catch),
+    ("suspend", Suspend), ("resume", Resume)];
 
 /// Why a turn or a hook failed, or would have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,9 +42,10 @@ pub struct ActorEvent {
     pub kind: ActorEventKind,
     /// The spawned actor or the receiver.
     pub peer: Option<u64>,
-    /// The number of the message in the receiver's mailbox.
+    /// The number of the message in the receiver's mailbox. Of a `Suspend` or a `Resume`:
+    /// the message of the receive that waits, or none for a hook and for `main`.
     pub mail: Option<u64>,
-    /// The statement that spawned, sent, failed or caught, as a row of the image's list.
+    /// The statement that spawned, sent, failed, caught or waits, as a row of the image's list.
     pub site: Option<u64>,
     /// Of a `PanicNotice` or a `Catch`, if the program was compiled for debugging.
     pub reason: Option<FailureReason>,
@@ -87,6 +89,8 @@ pub struct ActorEvents {
     /// The code that ran. Version 1 does not say.
     pub images: BTreeMap<u64, CodeImage>,
     received: BTreeSet<(u64, u64)>,
+    /// The sequence numbers of the `suspend` events that no `resume` followed.
+    waiting: BTreeSet<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,8 +159,8 @@ pub fn read_actor_events(reader: impl BufRead) -> Result<ActorEvents, String> {
     let body = text.strip_suffix('\n').ok_or("the file is not complete")?;
     let mut lines = body.split('\n').enumerate().map(|(n, line)| (n + 1, line));
     let version = lines.next().and_then(|(_, line)| VERSIONS.iter().position(|v| *v == line));
-    let version = version.ok_or("line 1 is not `atto-actor-events-v4`")?;
-    let mut reading = Reading { sited: version > 0, reasoned: version > 1, caught: version > 2, ..Reading::default() };
+    let version = version.ok_or("line 1 is not `atto-actor-events-v5`")?;
+    let mut reading = Reading { sited: version > 0, reasoned: version > 1, caught: version > 2, waits: version > 3, ..Reading::default() };
     for (number, line) in lines {
         reading.line(line).map_err(|e| format!("line {number}: {e}"))?;
     }
@@ -171,6 +175,8 @@ struct Reading {
     reasoned: bool,
     /// Since version 4: the program says what it caught.
     caught: bool,
+    /// Since version 5: receives, hooks and main say that they wait.
+    waits: bool,
     images: BTreeMap<u64, CodeImage>,
     actors: BTreeMap<u64, RecordedActor>,
     /// Events that the `actor` lines announce and that have not come yet.
@@ -180,6 +186,10 @@ struct Reading {
     last: BTreeMap<u64, ActorEventKind>,
     sent: BTreeSet<(u64, u64)>,
     received: BTreeSet<(u64, u64)>,
+    /// The `suspend` of each wait that is not over, by actor and message.
+    waiting: BTreeMap<(u64, Option<u64>), u64>,
+    /// The `suspend` of each wait that was given up.
+    abandoned: BTreeSet<u64>,
     dropped: u64,
     ended: bool,
 }
@@ -240,15 +250,16 @@ impl Reading {
         }
         let left = self.missing.get_mut(&id).ok_or("the actor is not listed")?;
         *left = left.checked_sub(1).ok_or("more events than the actor kept")?;
-        if peer.is_some() != matches!(kind, Spawn | Send | MailboxPressure) || mail.is_some() != matches!(kind, Send | Receive) {
+        let waits = matches!(kind, Suspend | Resume);
+        if peer.is_some() != matches!(kind, Spawn | Send | MailboxPressure) || (mail.is_some() != matches!(kind, Send | Receive) && !waits) {
             return Err("the event has the wrong fields".into());
         }
         let code = self.images.get(&image);
         if self.sited && code.is_none() { return Err("the code image is not listed".into()); }
-        if kind == Catch && !self.caught { return Err("this version has no such event".into()); }
+        if (kind == Catch && !self.caught) || (waits && !self.waits) { return Err("this version has no such event".into()); }
         let failed = self.reasoned && kind == PanicNotice;
         let caught = kind == Catch;
-        if site.is_some() && (!(peer.is_some() || failed || caught) || code.is_none_or(|code| code.sites.is_none())) {
+        if site.is_some() && (!(peer.is_some() || failed || caught || waits) || code.is_none_or(|code| code.sites.is_none())) {
             return Err("the event cannot have a statement".into());
         }
         if caught && site.is_none() { return Err("only a statement can catch".into()); }
@@ -256,10 +267,11 @@ impl Reading {
         if reason.is_some() != began || (origin.is_some() && !caught) {
             return Err("a failure has both a statement and a reason, or none".into());
         }
-        // main spawns, sends, fails and catches. Everything else only happens to an actor.
-        if id == 0 && peer.is_none() && !matches!(kind, PanicNotice | Catch) { return Err("main is no actor".into()); }
-        // The cleanup of an actor that failed can catch something before it restarts or stops.
-        let before = if caught { self.last.get(&id).copied() } else { self.last.insert(id, kind) };
+        // main spawns, sends, fails, catches and waits. Everything else only happens to an actor.
+        if id == 0 && peer.is_none() && !matches!(kind, PanicNotice | Catch | Suspend | Resume) { return Err("main is no actor".into()); }
+        if id == 0 && waits && mail.is_some() { return Err("main has no messages".into()); }
+        // The cleanup of an actor that failed can catch something or wait before it restarts or stops.
+        let before = if caught || waits { self.last.get(&id).copied() } else { self.last.insert(id, kind) };
         if id == 0 && before == Some(PanicNotice) { return Err("main had failed".into()); }
         if matches!(before, Some(Stop | Cancel)) { return Err("the actor had ended".into()); }
         let (complete, known) = (self.dropped == 0, self.actors[&id].dropped == 0 || before.is_some());
@@ -270,12 +282,26 @@ impl Reading {
         if id != 0 && complete && actor.spawned_by.is_none() { return Err("the actor was not spawned yet".into()); }
         match kind {
             Spawn | Catch => {}
+            Suspend | Resume => {
+                let own = self.actors[&id].dropped == 0;
+                if own && mail.is_some_and(|mail| !self.received.contains(&(id, mail))) { return Err("a message waits before it was received".into()); }
+                if kind == Resume {
+                    if self.waiting.remove(&(id, mail)).is_none() && own { return Err("nothing waited".into()); }
+                } else if let Some(before) = self.waiting.insert((id, mail), sequence) {
+                    // Only a hook can be given up and then run again, when an upgrade is undone.
+                    if id == 0 || mail.is_some() { return Err("it waits already".into()); }
+                    self.abandoned.insert(before);
+                }
+            }
             Send => actor.sent += 1,
             Receive => actor.received += 1,
             MailboxPressure => actor.refused += 1,
             PanicNotice => actor.failures += 1,
             Restart if known && before != Some(PanicNotice) => return Err("a restart without a failure".into()),
-            Restart => {}
+            Restart => {
+                self.abandoned.extend(self.waiting.iter().filter(|((actor, _), _)| *actor == id).map(|(_, suspend)| *suspend));
+                self.waiting.retain(|(actor, _), _| *actor != id);
+            }
             Stop => actor.state = if before == Some(PanicNotice) { ActorState::Failed } else { ActorState::Stopped },
             Cancel => actor.state = ActorState::Cancelled,
         }
@@ -305,7 +331,7 @@ impl Reading {
             let waiting = self.sent.difference(&self.received).fold(BTreeMap::new(), |mut all, (actor, _)| { *all.entry(*actor).or_insert(0) += 1; all });
             for (id, actor) in &mut self.actors { actor.unreceived = Some(waiting.get(id).copied().unwrap_or(0)); }
         }
-        Ok(ActorEvents { actors: self.actors, events: self.events, images: self.images, received: self.received })
+        Ok(ActorEvents { actors: self.actors, events: self.events, images: self.images, received: self.received, waiting: self.abandoned.into_iter().chain(self.waiting.into_values()).collect() })
     }
 }
 
@@ -341,7 +367,7 @@ impl ActorEvents {
     }
 
     /// The events in order. With `only`, what this actor did and what others did to it.
-    /// With `sites`, where the program spawned, sent, failed and caught.
+    /// With `sites`, where the program spawned, sent, failed, caught and waited.
     pub fn timeline(&self, only: Option<u64>, sites: &[ActorSites]) -> Result<String, String> {
         if sites.iter().any(|list| !self.images.values().any(|image| image.sites.as_ref() == Some(&list.id))) {
             return Err("a map belongs to another program than this recording".into());
@@ -362,6 +388,7 @@ impl ActorEvents {
                 _ => Ok(None),
             };
             let why = REASONS.iter().find(|(_, reason, _)| Some(*reason) == e.reason).map(|(_, _, why)| *why);
+            let receive = |mail: Option<u64>| mail.map_or_else(String::new, |mail| format!(" in receive {mail}"));
             let what = match e.kind {
                 Spawn => format!("spawn {peer}"),
                 Send => {
@@ -381,6 +408,9 @@ impl ActorEvents {
                     (Some(why), None) => format!("caught: {why}"),
                     (None, _) => "caught".into(),
                 },
+                // Its own buffer keeps what is newer, so a missing `resume` never came.
+                Suspend => format!("waits{}{}", receive(e.mail), if self.waiting.contains(&e.sequence) { ", never went on" } else { "" }),
+                Resume => format!("goes on{}", receive(e.mail)),
                 Restart => format!("restart as incarnation {}", e.incarnation),
                 Stop => "stop".into(),
                 Cancel => "cancelled".into(),

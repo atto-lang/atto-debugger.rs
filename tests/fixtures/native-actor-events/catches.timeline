@@ -1,0 +1,29 @@
+0	main	spawn Careful#1	catches.atto:102:3
+1	main	send 0 to Careful#1	catches.atto:103:50
+2	main	send 1 to Careful#1	catches.atto:103:50
+3	main	send 2 to Careful#1	catches.atto:103:50
+4	main	send 3 to Careful#1	catches.atto:103:50
+5	main	send 4 to Careful#1	catches.atto:103:50
+6	main	send 5 to Careful#1	catches.atto:103:50
+7	main	send 6 to Careful#1	catches.atto:103:50
+8	main	send 7 to Careful#1	catches.atto:103:50
+9	main	caught: division by zero from catches.atto:105:5	catches.atto:104:3
+10	Careful#1	receive 0
+11	Careful#1	receive 1
+12	Careful#1	caught: throw! from catches.atto:7:5	catches.atto:68:7
+13	Careful#1	receive 2
+14	Careful#1	caught: integer overflow from catches.atto:23:5	catches.atto:22:3
+15	Careful#1	receive 3
+16	Careful#1	caught: division by zero from catches.atto:79:9	catches.atto:78:7
+17	Careful#1	failed: panic!	catches.atto:83:7
+18	Careful#1	restart as incarnation 2
+19	Careful#1	receive 4
+20	Careful#1	caught: throw! from catches.atto:10:5	catches.atto:30:3
+21	Careful#1	receive 5
+22	Careful#1	caught: division by zero from catches.atto:43:7	catches.atto:42:5
+23	Careful#1	caught: throw! from catches.atto:45:7	catches.atto:41:3
+24	Careful#1	receive 6
+25	Careful#1	caught: throw! from catches.atto:13:5	catches.atto:92:7
+26	Careful#1	receive 7
+27	Careful#1	caught: throw! from catches.atto:16:5	catches.atto:53:3
+28	Careful#1	stop

@@ -140,3 +140,29 @@ fn retention_receipt_reports_actual_sparse_bounds_and_watermark() {
     assert!(s.ingest(row("b",u64::MAX,"a",0).as_bytes()).is_err());
     assert_eq!(s.timeline("i","other","a",0,None,10).unwrap().len(),1);
 }
+
+/// A store that was made before `catch` opens, and refuses only that event.
+#[test]
+fn an_older_store_takes_everything_but_a_catch() {
+    let dir = std::env::temp_dir().join(format!("atto-old-store-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("events.sqlite");
+    let schema = include_str!("../src/schema.sql");
+    let older = schema.replace(",'catch'", "");
+    assert_ne!(schema, older);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&older).unwrap();
+    drop(conn);
+    let caught = row("b",1,"a",0).replace("\tspawn\t", "\tcatch\t");
+    assert!(caught.contains("\tcatch\t"));
+    let mut old = Store::open(&path).unwrap();
+    old.ingest(row("b",0,"a",0).as_bytes()).unwrap();
+    assert!(old.ingest(caught.as_bytes()).is_err());
+    assert_eq!(old.timeline("i","b","a",0,None,10).unwrap().len(), 1);
+    drop(old);
+    assert_eq!(Store::open_read_only(&path).unwrap().timeline("i","b","a",0,None,10).unwrap().len(), 1);
+    let mut new = Store::memory().unwrap();
+    new.ingest((row("b",0,"a",0)+&caught).as_bytes()).unwrap();
+    assert_eq!(new.timeline("i","b","a",0,None,10).unwrap()[1].kind, "catch");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

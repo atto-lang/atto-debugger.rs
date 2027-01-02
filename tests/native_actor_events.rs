@@ -1,7 +1,8 @@
 //! The reader of actor events, on files that compiled programs wrote: version 1
 //! from guests of atto-source.llvm (family, pressure) and atto-source.cranelift
 //! (failures), and from atto-source.cranelift, with their maps, version 2 (slots)
-//! and version 3 (breaker, whose actors fail in every way).
+//! version 3 (breaker, whose actors fail in every way) and version 4 (catches,
+//! whose actor goes on from failures).
 use atto_debugger::{read_actor_events, ActorEventKind, ActorSites, ActorState, FailureReason::*};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -15,6 +16,8 @@ const BREAKER: &str = include_str!("fixtures/native-actor-events/breaker.tsv");
 const BREAKER_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/breaker.map.json");
 const MAIN_FAILS: &str = include_str!("fixtures/native-actor-events/main-fails.tsv");
 const MAIN_FAILS_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/main-fails.map.json");
+const CATCHES: &str = include_str!("fixtures/native-actor-events/catches.tsv");
+const CATCHES_MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/catches.map.json");
 const MAP: &str = include_str!("fixtures/native-actor-events/slots.map.json");
 const MAP_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native-actor-events/slots.map.json");
 
@@ -40,6 +43,8 @@ fn prints_what_the_actors_did() {
         (&["actor-timeline", "--sites", MAP_PATH], SLOTS, include_str!("fixtures/native-actor-events/slots.timeline")),
         (&["actor-timeline", "--sites", BREAKER_MAP], BREAKER, include_str!("fixtures/native-actor-events/breaker.timeline")),
         (&["actor-timeline", "--sites", MAIN_FAILS_MAP], MAIN_FAILS, include_str!("fixtures/native-actor-events/main-fails.timeline")),
+        (&["actor-timeline", "--sites", CATCHES_MAP], CATCHES, include_str!("fixtures/native-actor-events/catches.timeline")),
+        (&["actors"], CATCHES, include_str!("fixtures/native-actor-events/catches.actors")),
         (&["actors"], MAIN_FAILS, include_str!("fixtures/native-actor-events/main-fails.actors")),
     ] {
         assert_eq!(cli(args, input), (0, expected.into(), String::new()), "{args:?}");
@@ -94,7 +99,7 @@ fn a_map_must_be_the_one_of_the_recording() {
 
 #[test]
 fn a_damaged_file_is_refused() {
-    for text in [FAMILY, FAILURES, PRESSURE, SLOTS, BREAKER, MAIN_FAILS] {
+    for text in [FAMILY, FAILURES, PRESSURE, SLOTS, BREAKER, MAIN_FAILS, CATCHES] {
         let lines: Vec<_> = text.lines().collect();
         let join = |lines: &[&str]| lines.join("\n") + "\n";
         assert!(!refused(&join(&lines)));
@@ -123,6 +128,7 @@ fn impossible_events_are_refused() {
         ("actor-events-v1\n", "actor-events-v2\n"), // has no statements
         ("actor-events-v1\n", "actor-events-v3\n"),
         ("actor-events-v1\n", "actor-events-v4\n"),
+        ("actor-events-v1\n", "actor-events-v5\n"),
         ("actor\t4\tChild\t3\t0", "actor\t4\tCh\u{1b}ild\t3\t0"),       // would reach the terminal
         ("actor\t4\tChild\t3\t0", "actor\t4\tChild\t4\t0"),
         ("actor\t0\tmain", "actor\t7\tmain"),
@@ -157,6 +163,38 @@ fn statements_need_a_list_and_a_call() {
         assert!(SLOTS.contains(from), "{from:?}");
         assert!(refused(&SLOTS.replacen(from, to, 1)), "{to:?}");
     }
+}
+
+#[test]
+fn a_catch_names_where_it_began_and_is_no_failure() {
+    let log = read_actor_events(CATCHES.as_bytes()).unwrap();
+    assert_eq!((log.actors[&0].failures, log.actors[&1].failures, log.actors[&1].incarnation), (0, 1, 2));
+    let caught: Vec<_> = log.events.iter().filter(|e| e.kind == ActorEventKind::Catch).collect();
+    assert_eq!(caught.len(), 9);
+    assert!(caught.iter().all(|e| e.site.is_some() && e.reason.is_some() && e.origin.is_some()));
+    let overflow = "event\t14\t1\t1\t1\tcatch\t-\t-\t35\toverflow\t36";
+    for (to, wrong) in [
+        ("event\t14\t1\t1\t1\tcatch\t-\t-\t35\t-\t-", false), // the program did not say
+        ("event\t14\t1\t1\t1\tcatch\t-\t-\t35\toverflow\t-", true),
+        ("event\t14\t1\t1\t1\tcatch\t-\t-\t35\t-\t36", true),
+        ("event\t14\t1\t1\t1\tcatch\t-\t-\t-\toverflow\t36", true),
+        ("event\t14\t1\t1\t1\tcatch\t-\t2\t35\toverflow\t36", true),
+        ("event\t14\t1\t1\t1\tcatch\t-\t-\t35\toverflow", true),
+        ("event\t14\t1\t1\t1\tpanic_notice\t-\t-\t35\toverflow\t36", true),
+    ] {
+        assert!(CATCHES.contains(overflow));
+        assert_eq!(refused(&CATCHES.replacen(overflow, to, 1)), wrong, "{to:?}");
+    }
+    // What an actor catches after it failed, in a cleanup, does not hide the failure.
+    let swapped = CATCHES.replacen("event\t16\t", "event\tx\t", 1).replacen("event\t17\t", "event\t16\t", 1).replacen("event\tx\t", "event\t17\t", 1);
+    let mut lines: Vec<_> = swapped.lines().collect();
+    let at = lines.iter().position(|line| line.starts_with("event\t17\t")).unwrap();
+    lines.swap(at, at + 1);
+    assert!(!refused(&(lines.join("\n") + "\n")));
+    // Version 3 has no such event.
+    let old: String = CATCHES.replacen("-v4", "-v3", 1).lines()
+        .map(|line| if line.starts_with("event") { line.rsplit_once('\t').unwrap().0.to_owned() + "\n" } else { format!("{line}\n") }).collect();
+    assert!(refused(&old));
 }
 
 #[test]

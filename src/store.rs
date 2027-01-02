@@ -75,19 +75,22 @@ fn schema_manifest(conn: &Connection) -> Result<Vec<SchemaRow>, String> {
     rows.collect::<Result<Vec<_>, _>>().map_err(db)
 }
 fn verify_schema(conn: &Connection) -> Result<(), String> {
-    let reference = Connection::open_in_memory().map_err(db)?;
-    reference.execute_batch(SCHEMA).map_err(db)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
-    match version {
-        1 => {},
-        2 => reference.execute_batch(LEDGER_SCHEMA).map_err(db)?,
-        _ => return Err("unsupported store version".into()),
+    let stored = schema_manifest(conn)?;
+    // A store from before a kind of event stays readable and takes every other event.
+    for newer in ["", ",'suspend','resume'", ",'catch','suspend','resume'"] {
+        let schema = SCHEMA.replace(newer, "");
+        let reference = Connection::open_in_memory().map_err(db)?;
+        reference.execute_batch(&schema).map_err(db)?;
+        match version {
+            1 => {},
+            2 => reference.execute_batch(LEDGER_SCHEMA).map_err(db)?,
+            _ => return Err("unsupported store version".into()),
+        }
+        let expected = schema_manifest(&reference)?;
+        if expected.len() < 33 && stored == expected { return Ok(()); }
     }
-    let expected = schema_manifest(&reference)?;
-    if expected.len() >= 33 || schema_manifest(conn)? != expected {
-        return Err("store schema descriptor mismatch".into());
-    }
-    Ok(())
+    Err("store schema descriptor mismatch".into())
 }
 
  

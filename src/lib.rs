@@ -23,7 +23,7 @@ pub use launch_plan::{launch_intent, LaunchIntent};
 mod native_actor_events;
 pub use native_actor_events::{read_actor_events, ActorEvent, ActorEventKind, ActorEvents, ActorSites, ActorState, CodeImage, FailureReason, RecordedActor};
 mod actor_capture;
-pub use actor_capture::{actor_capture, ActorCapture};
+pub use actor_capture::{actor_capture, ActorCapture, ImageFiles};
 
 mod event_v1;
 pub use event_v1::{summarize_v1, BuildIdentity, EventSummary};

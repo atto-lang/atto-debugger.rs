@@ -1,0 +1,11 @@
+atto-actor-events-v3
+image	1	47de703d3b14cd494c672272c74b93de5a53d10d2d8e01b56fcbc3baa2595f2e	f070868da48a1d4ae84f4b9a6ee58541fa9ae8c79ed17b071edad8f1f85c2289
+actor	0	main	5	0
+actor	1	Sink	1	0
+event	0	0	1	1	spawn	1	-	1	-
+event	1	0	1	1	send	1	0	4	-
+event	2	0	1	1	send	1	1	4	-
+event	3	0	1	1	send	1	2	4	-
+event	4	0	1	1	panic_notice	-	-	7	division_by_zero
+event	5	1	1	1	cancel	-	-	-	-
+end	6

@@ -1,8 +1,8 @@
 //! Offline CLI adapter. All parsing lives in the shared library.
-use atto_debugger::{actor_capture, read_actor_events, ActorSites, summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
+use atto_debugger::{actor_capture, ImageFiles, read_actor_events, ActorSites, summarize, compare_guest, check_space_turns, launch_intent, summarize_v1};
 use std::io;
 
-const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  actors < actor-events.tsv\n  actor-timeline [ACTOR] [--sites MAP.json]... < actor-events.tsv\n  actor-capture INSTANCE RECEIPT.json MAP.json PINS.json NEW_PROBE_MAP < actor-events.tsv > capture.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nOptional sqlite-store commands: ingest-v1 DB < capture.tsv; timeline DB INSTANCE BOOT ACTOR INCARNATION AFTER_OR_DASH LIMIT\nNo live attachment or listener is implemented.\n";
+const HELP: &str = "AttoDebugger (offline diagnostic analysis)\n\nCommands:\n  summarize < capture.tsv\n  summarize-v1 < capture.tsv\n  compare-guest < receipts.tsv\n  check-space-turns < turns.tsv\n  actors < actor-events.tsv\n  actor-timeline [ACTOR] [--sites MAP.json]... < actor-events.tsv\n  actor-capture INSTANCE RECEIPT.json MAP.json PINS.json NEW_PROBE_MAP [MAP.json PINS.json NEW_PROBE_MAP]... < actor-events.tsv > capture.tsv\n  plan-launch --capability=dynamic [--debugger]\n\nOptional sqlite-store commands: ingest-v1 DB < capture.tsv; timeline DB INSTANCE BOOT ACTOR INCARNATION AFTER_OR_DASH LIMIT\nNo live attachment or listener is implemented.\n";
 
 fn main() {
     let args = match std::env::args_os()
@@ -113,16 +113,30 @@ fn actor_command(args: &[String]) -> Result<String, (i32, String)> {
 
 /// Names the build and the AttoIndex sites of a recording.
 fn capture_command(args: &[String]) -> Result<String, (i32, String)> {
-    let [instance, receipt, map, pins, out] = args else {
-        return Err((2, "usage: atto-debugger actor-capture INSTANCE build-receipt.json MAP.json PINS.json NEW_PROBE_MAP < FILE".into()));
+    const USAGE: &str = "usage: atto-debugger actor-capture INSTANCE build-receipt.json MAP.json PINS.json NEW_PROBE_MAP [MAP.json PINS.json NEW_PROBE_MAP]... < FILE
+The last three again for each code image that a hot upgrade loaded, by rising number.";
+    let (instance, receipt, images) = match args {
+        [instance, receipt, images @ ..] if !images.is_empty() && images.len() % 3 == 0 => (instance, receipt, images),
+        _ => return Err((2, USAGE.into())),
     };
     let read = |path: &String| std::fs::read(path).map_err(|e| (1, format!("{path}: {e}")));
     let mut recording = Vec::new();
     io::Read::read_to_end(&mut io::stdin().lock(), &mut recording).map_err(|e| (1, e.to_string()))?;
     let log = read_actor_events(recording.as_slice()).map_err(|e| (1, format!("invalid actor events: {e}")))?;
-    let capture = actor_capture(&log, &recording, instance, &read(receipt)?, &read(map)?, &read(pins)?).map_err(|e| (1, e))?;
-    std::fs::File::create_new(out).and_then(|mut file| io::Write::write_all(&mut file, capture.probe_map.as_bytes()))
-        .map_err(|e| (1, format!("{out}: {e}")))?;
+    let inputs = images.chunks(3).map(|one| Ok((read(&one[0])?, read(&one[1])?))).collect::<Result<Vec<_>, _>>()?;
+    let files: Vec<_> = inputs.iter().map(|(map, pins)| ImageFiles { map, pins }).collect();
+    let capture = actor_capture(&log, &recording, instance, &read(receipt)?, &files).map_err(|e| (1, e))?;
+    // All of them are new files, or none is written.
+    let outputs: Vec<_> = images.chunks(3).map(|one| &one[2]).collect();
+    let mut made = Vec::new();
+    for (out, probe_map) in outputs.iter().zip(&capture.probe_maps) {
+        let written = std::fs::File::create_new(out).inspect(|_| made.push(out))
+            .and_then(|mut file| io::Write::write_all(&mut file, probe_map.as_bytes()));
+        if let Err(e) = written {
+            for out in made { let _ = std::fs::remove_file(out); }
+            return Err((1, format!("{out}: {e}")));
+        }
+    }
     Ok(capture.events)
 }
 

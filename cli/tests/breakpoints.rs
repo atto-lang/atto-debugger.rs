@@ -121,6 +121,9 @@ fn control_tools_need_permission() {
         assert!(!tools.iter().any(|t| t == name), "{name}");
         assert!(m.call(name, json!({"sites": ["#0"], "stop_id": 1})).unwrap_err().contains("--allow-mutation"), "{name}");
     }
+    // --read-only wins over --allow-mutation.
+    let mut careful = Mcp::start(&[&endpoint, "--observe", "--allow-mutation", "--read-only"]);
+    assert!(!careful.tools().contains(&"debug_break".to_string()));
 }
 
 fn http(web: &Running, method: &str, path: &str, body: &str) -> Value {
@@ -176,4 +179,26 @@ fn a_looked_up_line_is_the_line_that_break_uses() {
     }
     let none = agent.call("debug_resolve_breakpoint", json!({"file": path, "line": 99_999})).unwrap();
     assert_eq!(none["instances"][0]["status"], "unavailable");
+}
+
+#[test]
+fn a_wait_ends_when_any_instance_stops() {
+    let (_a, one) = demo("wait-busy", true);
+    // This one has no workers, so nothing ever stops there.
+    let idle = start(&["demo-target", "--listen", "tcp:127.0.0.1:0", "--instance", "wait-idle", "--duration", "60", "--workers", "0"], true);
+    let two = idle.line.strip_prefix("ATTO_DEBUG_LISTENING ").unwrap().to_string();
+    let mut m = Mcp::start(&[&one, &two, "--allow-mutation"]);
+    let begun = std::time::Instant::now();
+    let set = m.call("debug_break", json!({"sites": ["fn:Worker.respond"], "wait_ms": 20_000, "hold_secs": 60})).unwrap();
+    assert!(begun.elapsed() < Duration::from_secs(15), "{:?}", begun.elapsed());
+    assert!(set["stops"].as_array().unwrap().iter().any(|i| !i["reply"]["stops"].as_array().unwrap().is_empty()), "{set}");
+}
+
+#[test]
+fn the_last_line_of_piped_input_needs_no_newline() {
+    let (_d, endpoint) = demo("piped", false);
+    let mut child = Command::new(BIN).args(["attach", &endpoint]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"info").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("breaks    off"), "{out:?}");
 }

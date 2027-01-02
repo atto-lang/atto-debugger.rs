@@ -27,7 +27,7 @@ usage:
   atto-debug ps                                          debuggable Atto processes of this user
   atto-debug launch [OPTIONS] -- PROGRAM [ARGS...]        start PROGRAM with the agent dialing back
   atto-debug web    TARGET... [--port 7431] [--read-only] [OPTIONS]
-  atto-debug mcp    TARGET... [--allow-mutation] [OPTIONS]
+  atto-debug mcp    TARGET... [--allow-mutation | --read-only] [OPTIONS]
   atto-debug dap    TARGET... [--tenant-vm ID] [--allow-raw-memory] [OPTIONS]
   atto-debug demo-target [--listen EP] [--instance NAME] [--workers N] [--rate HZ] [--duration SECS] [--storm-every N]
   atto-debug studio        print the Atto Studio descriptor (protocol 1.0)
@@ -42,11 +42,10 @@ OPTIONS:
   --max-dropped N        roll back if a patched instance drops more events during a hold (default 1000)
   --observe              watch beside another debugger; change nothing, but may resume held threads
   --source-root DIR      where to find source files that are not at their build path (repeatable)
-  --via tcp|stdio | connect:tcp:H:P   (default off)
-               ATTO_DEBUG_BREAK=1 lets a debugger hold threads at breakpoints   (default off)
-       launch transport (default tcp, loopback reverse attach)
+  --via tcp|stdio        launch transport (default tcp, loopback reverse attach)
 
 runtime side:  ATTO_DEBUG=auto (found by pid) | tcp:127.0.0.1:7420 | unix:/run/app/debug.sock | stdio | connect:tcp:H:P   (default off)
+               ATTO_DEBUG_BREAK=1 lets a debugger hold threads at breakpoints   (default off)
 ";
 
 struct Opts {
@@ -260,7 +259,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some((sub, rest)) = args.split_first() else { print!("{USAGE}"); return };
     let result = (|| -> Result<(), String> {
-        let o = parse_opts(rest)?;
+        let mut o = parse_opts(rest)?;
+        if o.read_only && !matches!(sub.as_str(), "web" | "mcp") {
+            return Err("--read-only is for `web` and `mcp`".into());
+        }
+        if o.read_only { o.allow_mutation = false; }
         match sub.as_str() {
             "-h" | "--help" | "help" => { print!("{USAGE}"); Ok(()) }
             "studio" if rest.is_empty() => {

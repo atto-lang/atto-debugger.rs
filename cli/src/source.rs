@@ -23,10 +23,12 @@ pub fn sites(fleet: &mut Fleet, instance: Option<&str>) -> Result<(Vec<SiteDecl>
     }
 }
 
+fn is_source(path: &Path) -> bool { path.extension().is_some_and(|e| e == "atto" || e == "ores") }
+
 /// The recorded path, or the same file below one of `roots`.
 fn find(file: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     let path = Path::new(file);
-    if !path.extension().is_some_and(|e| e == "atto" || e == "ores") { return Err(format!("`{file}` is not an Atto source file")); }
+    if !is_source(path) { return Err(format!("`{file}` is not an Atto source file")); }
     let parts: Vec<_> = path.components().filter(|c| matches!(c, std::path::Component::Normal(_))).collect();
     // The longest matching tail wins: root/src/shop.atto before root/shop.atto.
     let under = |root: &PathBuf| (0..parts.len()).map(|i| root.join(parts[i..].iter().collect::<PathBuf>())).find(|p| p.is_file());
@@ -36,9 +38,12 @@ fn find(file: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
 
 fn read(file: &str, roots: &[PathBuf]) -> Result<(PathBuf, String), String> {
     let path = find(file, roots)?;
-    let size = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+    // The name may be a link to another kind of file.
+    let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !is_source(&real) { return Err(format!("`{file}` links to a file that is not an Atto source file")); }
+    let size = std::fs::metadata(&real).map_err(|e| format!("{}: {e}", path.display()))?.len();
     if size > MAX_BYTES { return Err(format!("{} is larger than 2 MiB", path.display())); }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(&real).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((path, text))
 }
 
@@ -94,6 +99,11 @@ mod tests {
         assert_eq!(read("/build/machine/src/shop.atto", &roots).unwrap().1, "one\n");
         assert_eq!(read("/build/machine/lib/shop.atto", &roots).unwrap().1, "two\n");
         assert!(read(dir.join("secret.txt").to_str().unwrap(), &roots).unwrap_err().contains("not an Atto source"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("secret.txt"), dir.join("link.atto")).unwrap();
+            assert!(read(dir.join("link.atto").to_str().unwrap(), &[]).unwrap_err().contains("links to"));
+        }
         assert!(read("/build/gone.atto", &roots).unwrap_err().contains("--source-root"));
         std::fs::remove_dir_all(dir).unwrap();
     }

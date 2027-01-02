@@ -20,6 +20,8 @@ use std::sync::{Arc, OnceLock};
 
 /// Deepest call stack reported to a debugger.
 const MAX_FRAMES: usize = 64;
+/// A broken frame list must not loop for ever.
+const MAX_DEPTH: usize = 1 << 20;
 
 #[repr(C)]
 pub struct ImageV1 {
@@ -110,10 +112,14 @@ pub unsafe extern "C" fn __atto_dbg_fire_v1(site: u32, values: *const i64, count
     if decl.fields.len() != count as usize { return; }
     let words = if count == 0 { &[][..] } else { std::slice::from_raw_parts(values, count as usize) };
     let mut stack = Vec::with_capacity(8);
-    let mut at = frame;
-    while !at.is_null() && stack.len() < MAX_FRAMES {
-        stack.push(((*at).function_site, (*at).current_site));
-        at = (*at).previous;
+    // Steps compare depths, and the bottom frame names the actor: both need the whole list.
+    let (mut at, mut depth, mut bottom) = (frame, 0, None);
+    while !at.is_null() && depth < MAX_DEPTH {
+        let f = &*at;
+        if depth < MAX_FRAMES { stack.push((f.function_site, f.current_site)); }
+        bottom = Some(f.function_site);
+        depth += 1;
+        at = f.previous;
     }
     // Unwinding must not cross into guest code.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -122,9 +128,9 @@ pub unsafe extern "C" fn __atto_dbg_fire_v1(site: u32, values: *const i64, count
             _ => Value::Int(*w),
         }).collect();
         // `Counter.receive` at the bottom of the stack names the actor whose turn this is.
-        let actor = stack.last().and_then(|(f, _)| agent.sites().get(*f as usize))
+        let actor = bottom.and_then(|f| agent.sites().get(f as usize))
             .filter(|s| s.kind == atto_debug_proto::SiteKind::ActorReceive)
             .and_then(|s| s.symbol.split_once('.')).map(|(actor, _)| actor.to_string());
-        agent.fire_in(site, &RequestCtx { actor, ..Default::default() }, &fields, &stack);
+        agent.fire_in(site, &RequestCtx { actor, ..Default::default() }, &fields, &stack, depth);
     }));
 }

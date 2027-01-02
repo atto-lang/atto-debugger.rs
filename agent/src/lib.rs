@@ -98,6 +98,8 @@ const ACTIVE: u8 = 0;
 const EXHAUSTED: u8 = 1;
 const EXPIRED: u8 = 2;
 const REMOVED: u8 = 3;
+/// Room for a site list in one reply, below the 4 MiB frame limit.
+const MAX_SITES_BYTES: usize = 3 << 20;
 
 impl PatchRt {
     fn tier(&self, jit_on: bool) -> Tier {
@@ -268,11 +270,12 @@ impl Agent {
     }
 
     /// Run every patch attached to `site`. Call only behind `armed`.
-    pub fn fire(&self, site: u32, ctx: &RequestCtx, fields: &[Value<'_>]) { self.fire_in(site, ctx, fields, &[]) }
+    pub fn fire(&self, site: u32, ctx: &RequestCtx, fields: &[Value<'_>]) { self.fire_in(site, ctx, fields, &[], 0) }
 
     /// `fire` with the guest call stack, innermost first, as (function, current) sites.
+    /// `depth` counts every frame, also those that `stack` leaves out.
     /// May hold the calling thread when a breakpoint matches or its step ends here.
-    pub fn fire_in(&self, site: u32, ctx: &RequestCtx, fields: &[Value<'_>], stack: &[(u32, u32)]) {
+    pub fn fire_in(&self, site: u32, ctx: &RequestCtx, fields: &[Value<'_>], stack: &[(u32, u32)], depth: usize) {
         let Some(slot) = self.site_patches.get(site as usize) else { return };
         // Never block a guest worker on a debugger write.
         let list = match slot.try_read() { Ok(l) => l.clone(), Err(_) => { self.dropped.fetch_add(1, Relaxed); return } };
@@ -281,7 +284,7 @@ impl Agent {
         for p in list.iter() {
             if self.run_patch(p, decl, ctx, fields) { hit.get_or_insert(p); }
         }
-        if hit.is_some() || self.pause.stepping() { self.maybe_hold(hit, decl, ctx, fields, stack); }
+        if hit.is_some() || self.pause.stepping() { self.maybe_hold(hit, decl, ctx, fields, (stack, depth)); }
     }
 
     /// True when a breakpoint matched.
@@ -431,6 +434,10 @@ impl Agent {
             if let Some(expected) = self.token() {
                 if expected.is_empty() || !token.as_deref().is_some_and(|t| ct_eq(t, expected)) { return err("authentication failed".into()); }
             }
+            // A second session would hide the first one from the detach at the end of this connection.
+            if conn_session.as_ref().is_some_and(|mine| self.clients.lock().unwrap().contains_key(mine)) {
+                return err("this connection already has a session; detach first".into());
+            }
             if observer {
                 return match self.open_observer(client) {
                     Ok(name) => { *conn_session = Some(name.clone()); Reply::Hello { version: ADP_VERSION, build: self.cfg.build.clone(), session: name, session_expires_ms: 0 } }
@@ -463,7 +470,15 @@ impl Agent {
             },
             Request::Sites { filter, limit } => {
                 let matching: Vec<&SiteDecl> = self.cfg.sites.iter().filter(|s| filter.as_ref().is_none_or(|f| f.matches(s))).collect();
-                Reply::Sites { total: matching.len(), sites: matching.into_iter().take(limit.min(5000)).cloned().collect(), sources: self.cfg.sources.clone() }
+                // A reply over the frame limit would end the connection, and with it every breakpoint.
+                let mut left = MAX_SITES_BYTES;
+                let fits = |s: &&SiteDecl| {
+                    let size = serde_json::to_string(s).map_or(usize::MAX, |t| t.len());
+                    let fits = size <= left;
+                    left = left.saturating_sub(size);
+                    fits
+                };
+                Reply::Sites { total: matching.len(), sites: matching.iter().copied().take(limit.min(5000)).take_while(fits).cloned().collect(), sources: self.cfg.sources.clone() }
             }
             Request::Apply { patch } => match self.apply(patch) {
                 Ok(r) => r,
@@ -564,11 +579,11 @@ impl Agent {
     fn open_session(&self, d: Duration) -> Result<(String, u64), String> {
         let d = d.min(MAX_SESSION_DURATION);
         let g = self.generation.lock().unwrap().ok_or("agent is not listening")?;
+        // The sweeper may not have seen yet that the last lease ran out.
+        self.close_lapsed_session();
         let mut slot = self.session.lock().unwrap();
         let mut c = self.controller.lock().unwrap();
-        if let Some(s) = slot.as_ref() {
-            if c.session_is_current(s.id) { return Err("another debugger session is attached to this instance".into()); }
-        }
+        if slot.is_some() { return Err("another debugger session is attached to this instance".into()); }
         let id = c.record_authorized_session(g, d).map_err(|e| format!("cannot open session: {e:?}"))?;
         let name = format!("s{}-{}", self.session_serial.fetch_add(1, Relaxed) + 1, self.cfg.build.boot_id);
         *slot = Some(SessionSlot { id, name: name.clone() });
@@ -599,19 +614,30 @@ impl Agent {
             self.controller.lock().unwrap().detach(s.id);
             drop(slot);
             let reverted = self.revert_session_patches();
-            // Dead-man switch: no debugger, no held thread.
+            // Dead-man switch: no debugger, no held thread. A live step keeps
+            // every site armed, so steps end before the sites are rebuilt.
             self.pause.release_all();
+            self.rearm();
             return reverted;
         }
         Vec::new()
+    }
+
+    /// Detach a session whose lease ran out. True when there was one.
+    fn close_lapsed_session(&self) -> bool {
+        let lapsed = {
+            let slot = self.session.lock().unwrap();
+            slot.as_ref().filter(|s| !self.controller.lock().unwrap().session_is_current(s.id)).map(|s| s.name.clone())
+        };
+        let found = lapsed.is_some();
+        self.close_session(&mut { lapsed });
+        found
     }
 
     fn revert_session_patches(&self) -> Vec<String> {
         let mut map = self.patches.lock().unwrap();
         let ids: Vec<String> = map.values().filter(|p| p.spec.on_detach == OnDetach::Revert).map(|p| p.id.clone()).collect();
         for id in &ids { if let Some(p) = map.remove(id) { p.state.store(REMOVED, Relaxed); } }
-        drop(map);
-        self.rearm();
         ids
     }
 
@@ -655,7 +681,11 @@ impl Agent {
             }
             if matches!(rt.spec.action, Action::Boundary) { self.boundary.lock().unwrap().monitoring = true; }
             let tier = rt.tier(self.jit_enabled.load(Relaxed));
-            if let Some(old) = map.insert(id.clone(), rt) { old.state.store(REMOVED, Relaxed); }
+            if let Some(old) = map.insert(id.clone(), rt) {
+                old.state.store(REMOVED, Relaxed);
+                // Still under the table's lock, so no thread can be held by the new one yet.
+                self.pause.release_patches(std::slice::from_ref(&id));
+            }
             drop(map);
             self.rearm();
             Ok(Reply::Applied { patch_id: id, sites, tier, replaced })
@@ -674,6 +704,8 @@ impl Agent {
 
     /// Rebuild per-site patch lists and armed bytes from the patch table.
     fn rearm(&self) {
+        // Taken before the table is read: a slower caller must not write an older table.
+        let _arming = self.arming.lock().unwrap();
         let map = self.patches.lock().unwrap();
         let mut per: Vec<Vec<Arc<PatchRt>>> = vec![Vec::new(); self.armed.len()];
         let mut boundary = false;
@@ -684,7 +716,6 @@ impl Agent {
         }
         drop(map);
         self.boundary.lock().unwrap().monitoring = boundary;
-        let _arming = self.arming.lock().unwrap();
         // A stepping thread needs every site until it stops.
         let stepping = self.pause.stepping();
         for (i, v) in per.into_iter().enumerate() {
@@ -707,23 +738,15 @@ impl Agent {
         {
             let mut map = self.patches.lock().unwrap();
             let expired: Vec<String> = map.values().filter(|p| now >= p.expires).map(|p| p.id.clone()).collect();
-            for id in expired { if let Some(p) = map.remove(&id) { p.state.store(EXPIRED, Relaxed); changed = true; } }
+            for id in &expired { if let Some(p) = map.remove(id) { p.state.store(EXPIRED, Relaxed); changed = true; } }
+            if !expired.is_empty() { self.pause.release_patches(&expired); }
             if self.jit_enabled.load(Relaxed) {
                 let t = self.jit_threshold.load(Relaxed);
                 for p in map.values() { if p.evaluated.load(Relaxed) >= t { p.promote(); } }
             }
         }
         // Dead-man switch: a debugger that stops renewing its lease loses its session patches.
-        let lapsed = {
-            let slot = self.session.lock().unwrap();
-            match slot.as_ref() { Some(s) => !self.controller.lock().unwrap().session_is_current(s.id), None => false }
-        };
-        if lapsed {
-            let name = self.session.lock().unwrap().as_ref().map(|s| s.name.clone());
-            let mut n = name;
-            self.close_session(&mut n);
-            changed = false; // close_session rearmed
-        }
+        if self.close_lapsed_session() { changed = false; } // it rearmed
         if changed { self.rearm(); }
     }
 

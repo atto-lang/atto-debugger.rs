@@ -101,9 +101,11 @@ debugger arms them.
 - A breakpoint holds **one** thread at a time. Others run on, counted as
   `passed_while_held`. A process holds at most 8 threads.
 - Each hold ends by itself: after 30 s, or `hold SECS` up to 300.
-- Every held thread runs on when the breakpoint is removed, or the controlling
-  debugger detaches, disconnects or loses its lease. A breakpoint cannot be
-  `keep`.
+- Every held thread runs on when the breakpoint is removed, replaced or expires
+  (`ttl`), or the controlling debugger detaches, disconnects or loses its lease.
+  A breakpoint cannot be `keep`. A debugger that is killed while the process
+  answers a waiting request is noticed when that wait ends, after at most 20 s.
+- A call stack lists the innermost 64 frames. Steps count all of them.
 - Values are copies. Nothing here can write guest state.
 
 A held native actor occupies its own thread, so its mail waits. On a runtime

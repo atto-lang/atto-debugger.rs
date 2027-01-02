@@ -41,6 +41,8 @@ impl Client {
             #[cfg(unix)]
             {
                 let s = std::os::unix::net::UnixStream::connect(p).map_err(|e| format!("{target}: {e}"))?;
+                // A suspended process accepts the connection but never answers.
+                let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
                 (Box::new(s.try_clone().map_err(|e| e.to_string())?), Box::new(s))
             }
             #[cfg(not(unix))]

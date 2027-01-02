@@ -205,14 +205,14 @@ impl Agent {
         Ok(program.eval_interpreted(&Env { fields: &values, ctx: &held.ctx }).to_json())
     }
 
-    /// On the guest thread: hold it if a breakpoint matched or its step ends here.
-    pub(crate) fn maybe_hold(&self, hit: Option<&Arc<PatchRt>>, site: &SiteDecl, ctx: &RequestCtx, fields: &[Value<'_>], stack: &[(u32, u32)]) {
+    /// On the guest thread, with its frames and their full count: hold it if a breakpoint matched or its step ends here.
+    pub(crate) fn maybe_hold(&self, hit: Option<&Arc<PatchRt>>, site: &SiteDecl, ctx: &RequestCtx, fields: &[Value<'_>], (stack, depth): (&[(u32, u32)], usize)) {
         let step = STEP.with(|s| s.borrow().clone());
         let stepped = step.as_ref().filter(|t| {
             t.live.load(Relaxed) && site.kind == SiteKind::Statement && match t.mode {
                 StepMode::Into => true,
-                StepMode::Over => stack.len() <= t.depth,
-                StepMode::Out => stack.len() < t.depth,
+                StepMode::Over => depth <= t.depth,
+                StepMode::Out => depth < t.depth,
             }
         });
         if hit.is_none() && stepped.is_none() { return; }
@@ -232,11 +232,11 @@ impl Agent {
             STEP.with(|s| *s.borrow_mut() = None);
             self.rearm_async();
         }
-        self.hold(hit, serial, site, ctx, fields, stack);
+        self.hold(hit, serial, site, ctx, fields, (stack, depth));
         if let Some(p) = hit { p.holding.store(false, SeqCst); }
     }
 
-    fn hold(&self, hit: Option<&Arc<PatchRt>>, serial: u64, site: &SiteDecl, ctx: &RequestCtx, fields: &[Value<'_>], stack: &[(u32, u32)]) {
+    fn hold(&self, hit: Option<&Arc<PatchRt>>, serial: u64, site: &SiteDecl, ctx: &RequestCtx, fields: &[Value<'_>], (stack, depth): (&[(u32, u32)], usize)) {
         let hold_ms = match hit.map(|p| &p.spec.action) { Some(Action::Break { hold_ms }) => *hold_ms, _ => DEFAULT_HOLD_MS };
         let patch = hit.map_or("step", |p| &p.id).to_string();
         let map: serde_json::Map<_, _> = site.fields.iter().zip(fields).map(|(f, v)| (f.name.clone(), v.to_json())).collect();
@@ -261,7 +261,7 @@ impl Agent {
         };
         self.note_pause(&patch, site, ctx, map, format!("held at {}:{} (stop {id})", site.file, site.line));
         // The breakpoint or the debugger may have gone between the match and the insert.
-        let gone = hit.is_some_and(|p| p.state.load(SeqCst) == crate::REMOVED) || self.session.lock().unwrap().is_none();
+        let gone = hit.is_some_and(|p| matches!(p.state.load(SeqCst), crate::REMOVED | crate::EXPIRED)) || self.session.lock().unwrap().is_none();
         let mut st = self.pause.state.lock().unwrap();
         self.pause.changed.notify_all();
         let why = loop {
@@ -273,16 +273,14 @@ impl Agent {
         };
         let held = st.held.remove(&id).unwrap();
         if let Some(Command::Step(mode)) = held.command {
-            let token = Arc::new(StepToken { live: AtomicBool::new(true), mode, depth: stack.len(), until: Instant::now() + STEP_LIFETIME, serial: held.step_serial });
+            let token = Arc::new(StepToken { live: AtomicBool::new(true), mode, depth, until: Instant::now() + STEP_LIFETIME, serial: held.step_serial });
             STEP.with(|s| *s.borrow_mut() = Some(token.clone()));
+            // In one go with leaving `held`, so a detach finds this thread in one of the two.
+            st.steps.push(token);
+            self.pause.steps.fetch_add(1, SeqCst);
             drop(st);
             let _arming = self.arming.lock().unwrap();
-            {
-                let mut st = self.pause.state.lock().unwrap();
-                st.steps.push(token);
-                self.pause.steps.fetch_add(1, SeqCst);
-            }
-            for i in 0..self.armed.len() { self.set_armed(i, true); }
+            if self.pause.stepping() { for i in 0..self.armed.len() { self.set_armed(i, true); } }
         } else {
             drop(st);
         }

@@ -207,13 +207,14 @@ impl Fleet {
             loop {
                 let mut line = String::new();
                 let Ok(size) = (&mut input).take(65537).read_line(&mut line) else { break };
-                if size > 65536 || !line.ends_with('\n') {
+                if size == 0 { break; }
+                if size > 65536 {
+                    eprintln!("a line is longer than 64 KiB; input ends here");
                     break;
                 }
-                line.pop();
-                if line.ends_with('\r') {
-                    line.pop();
-                }
+                // The last line may end without a newline.
+                if line.ends_with('\n') { line.pop(); }
+                if line.ends_with('\r') { line.pop(); }
                 if tx.send(line).is_err() {
                     break;
                 }

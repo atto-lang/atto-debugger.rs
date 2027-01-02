@@ -36,7 +36,7 @@ fn sites() -> Vec<SiteDecl> {
 fn order(a: &Agent, n: i64) -> i64 {
     let at = |site: u32, fields: &[i64], stack: &[(u32, u32)]| if a.armed(site) {
         let fields: Vec<Value<'_>> = fields.iter().map(|v| Value::Int(*v)).collect();
-        a.fire_in(site, &RequestCtx { actor: Some("Lane".into()), ..Default::default() }, &fields, stack);
+        a.fire_in(site, &RequestCtx { actor: Some("Lane".into()), ..Default::default() }, &fields, stack, stack.len());
     };
     at(0, &[n], &[(TOTAL, 0)]);
     at(1, &[n], &[(TOTAL, 1)]);
@@ -287,13 +287,13 @@ fn holds_at_most_eight_threads() {
     let a = agent(true);
     let mut d = Debugger::attach(&a);
     d.break_at("kind:stmt");
-    let threads: Vec<_> = (0..10).map(|i| { let a = a.clone(); std::thread::spawn(move || a.fire_in(6 + i, &RequestCtx::default(), &[], &[(6 + i, 6 + i)])) }).collect();
+    let threads: Vec<_> = (0..10).map(|i| { let a = a.clone(); std::thread::spawn(move || a.fire_in(6 + i, &RequestCtx::default(), &[], &[(6 + i, 6 + i)], 1)) }).collect();
     assert!(eventually(|| threads.iter().filter(|t| t.is_finished()).count() >= 9), "one breakpoint holds one thread");
     d.remove_all();
     for t in threads { t.join().unwrap(); }
 
     for i in 0..10 { d.break_at(&format!("shop.atto:{}", 20 + i)); }
-    let threads: Vec<_> = (0..10).map(|i| { let a = a.clone(); std::thread::spawn(move || a.fire_in(6 + i, &RequestCtx::default(), &[], &[(6 + i, 6 + i)])) }).collect();
+    let threads: Vec<_> = (0..10).map(|i| { let a = a.clone(); std::thread::spawn(move || a.fire_in(6 + i, &RequestCtx::default(), &[], &[(6 + i, 6 + i)], 1)) }).collect();
     assert!(eventually(|| d.held() == pause::MAX_HELD && threads.iter().filter(|t| t.is_finished()).count() == 2));
     assert_eq!(d.resume(None).len(), pause::MAX_HELD);
     for t in threads { t.join().unwrap(); }
@@ -331,4 +331,102 @@ fn threads_never_stay_held_under_constant_change() {
     assert!(rounds > 10, "{rounds}");
     assert!(guest.keeps_running());
     guest.finish();
+}
+
+fn nothing_armed(a: &Agent) -> bool { (0..16).all(|s| !a.armed(s)) }
+
+#[test]
+fn detaching_during_a_step_disarms_every_line() {
+    let a = agent(true);
+    let mut d = Debugger::attach(&a);
+    d.break_at("shop.atto:3");
+    // The thread ends after its last line, so the step never stops again.
+    let last = { let a = a.clone(); std::thread::spawn(move || order(&a, 1)) };
+    let stop = d.wait_stop();
+    assert!(matches!(d.ask(Request::Step { stop_id: stop.id, mode: StepMode::Into, wait_ms: 100 }), Reply::Stepped { stop: None }));
+    last.join().unwrap();
+    assert!(a.armed(5), "a live step arms every line");
+    assert!(matches!(d.ask(Request::Detach), Reply::Detached { .. }));
+    assert!(nothing_armed(&a), "lines stayed armed");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(nothing_armed(&a), "lines were armed again");
+}
+
+#[test]
+fn a_breakpoint_that_expires_or_is_replaced_frees_its_thread() {
+    let a = agent(true);
+    let guest = Guest::start(&a, 2);
+    let mut d = Debugger::attach(&a);
+    let mut patch = PatchSpec::new(vec![SiteSelector::parse("shop.atto:7").unwrap()], Action::Break { hold_ms: 300_000 });
+    patch.id = Some("b1".into());
+    patch.ttl_secs = 1;
+    assert!(matches!(d.ask(Request::Apply { patch: patch.clone() }), Reply::Applied { .. }));
+    d.wait_stop();
+    assert!(eventually(|| d.stops(0, 0).is_empty()), "the breakpoint expired");
+
+    patch.ttl_secs = 60;
+    assert!(matches!(d.ask(Request::Apply { patch: patch.clone() }), Reply::Applied { .. }));
+    let first = d.wait_stop();
+    patch.when = Some("order < 0".into());
+    assert!(matches!(d.ask(Request::Apply { patch }), Reply::Applied { replaced: true, .. }));
+    assert!(eventually(|| d.stops(0, 0).is_empty()), "stop {} belongs to the old breakpoint", first.id);
+    guest.finish();
+}
+
+#[test]
+fn a_new_debugger_does_not_inherit_the_stops_of_a_lost_one() {
+    let a = agent(true);
+    let guest = Guest::start(&a, 1);
+    let mut lost = Debugger::open(&a, 1, false).unwrap();
+    let Reply::Applied { .. } = lost.break_with("shop.atto:7", 300_000, None) else { panic!() };
+    lost.wait_stop();
+    // Attach the moment the lease ends, often before the sweeper sees it.
+    let mut next = None;
+    assert!(eventually(|| { next = Debugger::open(&a, 60, false).ok(); next.is_some() }));
+    let mut d = next.unwrap();
+    assert!(d.stops(0, 0).is_empty() && matches!(d.ask(Request::Patches), Reply::Patches { patches } if patches.is_empty()));
+    assert!(guest.keeps_running());
+    guest.finish();
+}
+
+#[test]
+fn a_connection_has_one_session() {
+    let a = agent(true);
+    let mut d = Debugger::attach(&a);
+    let hello = |observer| Request::Hello { version: ADP_VERSION, client: "again".into(), token: None, session_secs: 60, observer };
+    for observer in [false, true] { assert!(d.error(hello(observer)).contains("already has a session")); }
+    assert!(matches!(d.ask(Request::Detach), Reply::Detached { .. }));
+    assert!(matches!(d.ask(hello(false)), Reply::Hello { .. }));
+}
+
+#[test]
+fn steps_count_frames_that_the_stack_leaves_out() {
+    let a = agent(true);
+    let mut d = Debugger::attach(&a);
+    d.break_at("shop.atto:2");
+    // The same 64 frames are reported at both depths.
+    let frames = [(TOTAL, 1); 64];
+    let ctx = RequestCtx::default();
+    let guest = { let (a, ctx) = (a.clone(), ctx.clone()); std::thread::spawn(move || {
+        for (site, depth) in [(1, 100), (4, 101), (5, 101), (2, 100)] {
+            if a.armed(site) { a.fire_in(site, &ctx, &[Value::Int(1), Value::Int(2)][..if matches!(site, 2 | 5) { 2 } else { 1 }], &frames, depth); }
+        }
+    }) };
+    let stop = d.wait_stop();
+    assert_eq!(d.step(stop.id, StepMode::Over).expect("the next statement").line, 3);
+    d.resume(None);
+    guest.join().unwrap();
+}
+
+#[test]
+fn a_large_site_list_fits_in_one_reply() {
+    let fields: Vec<FieldDecl> = (0..64).map(|i| FieldDecl { name: format!("a_rather_long_variable_name_{i}"), ty: FieldTy::Int }).collect();
+    let sites: Vec<SiteDecl> = (0..4_000).map(|i| SiteDecl { ordinal: i, semantic_id: format!("s{i}"), kind: SiteKind::Statement, symbol: "f".into(), file: "f.atto".into(), line: i, fields: fields.clone() }).collect();
+    let a = Agent::new(AgentConfig::new(BuildIdentity::default(), sites));
+    transport::serve(&a, &transport::Endpoint::parse("tcp:127.0.0.1:0").unwrap()).unwrap();
+    let mut d = Debugger::attach(&a);
+    let reply = d.ask(Request::Sites { filter: None, limit: 5_000 });
+    let Reply::Sites { sites, total, .. } = &reply else { panic!("{reply:?}") };
+    assert!(*total == 4_000 && !sites.is_empty() && sites.len() < 4_000, "{}", sites.len());
+    write_frame(&mut Vec::new(), &Envelope { id: 1, body: reply }).unwrap();
 }

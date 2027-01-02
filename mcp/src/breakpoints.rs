@@ -4,8 +4,10 @@
 use super::{tool, Server};
 use crate::fleet::Rollout;
 use crate::{ops, source};
-use atto_debug_proto::{Action, Request, StepMode, Stop, DEFAULT_HOLD_MS};
+use atto_debug_proto::{Action, Request, StepMode, DEFAULT_HOLD_MS};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// Frames sent to an agent. Deep recursion would fill its context.
 const FRAMES: usize = 12;
@@ -123,8 +125,19 @@ impl Server {
         Some(result)
     }
 
-    fn stops(&mut self, after_id: u64, wait_ms: u64) -> Value {
-        ops::exec_json(&mut self.fleet, Request::Stops { after_id, wait_ms }, &Rollout::default(), &mut |_| {})
+    fn stops(&mut self, after_id: u64, wait_ms: u64) -> Value { self.stops_since(&HashMap::new(), after_id, wait_ms) }
+
+    /// Waits here and not in the processes: the answer must come as soon as one
+    /// of them has a new stop, while that thread is still held. Stop ids count per process.
+    fn stops_since(&mut self, seen: &HashMap<String, u64>, after_id: u64, wait_ms: u64) -> Value {
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
+        loop {
+            let now = ops::exec_json(&mut self.fleet, Request::Stops { after_id: 0, wait_ms: 0 }, &Rollout::default(), &mut |_| {});
+            let answered = now["instances"].as_array().is_some_and(|l| l.iter().any(|i| i["reply"]["stops"].is_array()));
+            let new = newest(&now).iter().any(|(instance, id)| *id > *seen.get(instance).unwrap_or(&after_id));
+            if new || !answered || Instant::now() >= deadline { return now; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn break_at(&mut self, args: &Value, wait_ms: u64) -> Result<Value, String> {
@@ -132,12 +145,12 @@ impl Server {
             None | Some(Value::Null) => DEFAULT_HOLD_MS,
             Some(v) => (v.as_f64().ok_or("hold_secs must be a number")? * 1000.0) as u64,
         };
-        let before = self.newest_stop();
+        let before = newest(&self.stops(0, 0));
         let (patch, plan) = Self::patch(args, Action::Break { hold_ms })?;
         let mut set = ops::exec_json(&mut self.fleet, Request::Apply { patch }, &plan, &mut |_| {});
         if wait_ms > 0 && set.get("error").is_none() && set["rolled_back"].as_bool() != Some(true) {
             let id = set["patch_id"].clone();
-            let mut stops = self.stops(before, wait_ms);
+            let mut stops = self.stops_since(&before, 0, wait_ms);
             // Another breakpoint may have stopped a thread meanwhile.
             for i in stops["instances"].as_array_mut().into_iter().flatten() {
                 if let Some(list) = i["reply"]["stops"].as_array_mut() { list.retain(|s| s["patch"] == id); }
@@ -146,10 +159,12 @@ impl Server {
         }
         Ok(set)
     }
+}
 
-    fn newest_stop(&mut self) -> u64 {
-        self.stops(0, 0)["instances"].as_array().into_iter().flatten()
-            .flat_map(|i| serde_json::from_value::<Vec<Stop>>(i["reply"]["stops"].clone()).unwrap_or_default())
-            .map(|s| s.id).max().unwrap_or(0)
-    }
+/// The newest stop id of every process that holds a thread.
+fn newest(stops: &Value) -> HashMap<String, u64> {
+    stops["instances"].as_array().into_iter().flatten().filter_map(|i| {
+        let id = i["reply"]["stops"].as_array()?.iter().filter_map(|s| s["id"].as_u64()).max()?;
+        Some((i["instance"].as_str()?.to_string(), id))
+    }).collect()
 }

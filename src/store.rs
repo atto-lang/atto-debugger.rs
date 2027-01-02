@@ -77,8 +77,9 @@ fn schema_manifest(conn: &Connection) -> Result<Vec<SchemaRow>, String> {
 fn verify_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
     let stored = schema_manifest(conn)?;
-    // A store from before `catch` stays readable and takes every other event.
-    for schema in [SCHEMA.to_owned(), SCHEMA.replace(",'catch'", "")] {
+    // A store from before a kind of event stays readable and takes every other event.
+    for newer in ["", ",'suspend','resume'", ",'catch','suspend','resume'"] {
+        let schema = SCHEMA.replace(newer, "");
         let reference = Connection::open_in_memory().map_err(db)?;
         reference.execute_batch(&schema).map_err(db)?;
         match version {

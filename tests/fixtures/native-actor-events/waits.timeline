@@ -1,0 +1,39 @@
+0	main	spawn Worker#1	waits.atto:45:3
+1	main	send 0 to Worker#1	waits.atto:47:11
+2	main	send 1 to Worker#1	waits.atto:47:11
+3	main	send 2 to Worker#1	waits.atto:47:11
+4	main	waits	waits.atto:41:3
+5	Worker#1	waits	waits.atto:9:5
+6	Worker#1	goes on	waits.atto:9:5
+7	Worker#1	receive 0
+8	Worker#1	waits in receive 0	waits.atto:5:5
+9	Worker#1	receive 1
+10	Worker#1	waits in receive 1	waits.atto:5:5
+11	Worker#1	receive 2
+12	main	goes on	waits.atto:41:3
+13	main	waits	waits.atto:51:3
+14	Worker#1	goes on in receive 1	waits.atto:5:5
+15	Worker#1	waits in receive 1	waits.atto:20:9
+16	Worker#1	goes on in receive 1	waits.atto:20:9
+17	Worker#1	waits in receive 1	waits.atto:20:9
+18	Worker#1	goes on in receive 1	waits.atto:20:9
+19	Worker#1	waits in receive 1	waits.atto:24:7
+20	Worker#1	goes on in receive 1	waits.atto:24:7
+21	Worker#1	caught: throw! from waits.atto:26:9	waits.atto:23:5
+22	Worker#1	waits in receive 1	waits.atto:29:7
+23	Worker#1	goes on in receive 1	waits.atto:29:7
+24	Worker#1	waits in receive 1	waits.atto:31:7
+25	Worker#1	goes on in receive 1	waits.atto:31:7
+26	Worker#1	goes on in receive 0	waits.atto:5:5
+27	Worker#1	waits in receive 0	waits.atto:20:9
+28	Worker#1	goes on in receive 0	waits.atto:20:9
+29	Worker#1	waits in receive 0	waits.atto:20:9
+30	Worker#1	goes on in receive 0	waits.atto:20:9
+31	Worker#1	waits in receive 0	waits.atto:24:7
+32	Worker#1	goes on in receive 0	waits.atto:24:7
+33	Worker#1	waits in receive 0	waits.atto:31:7
+34	Worker#1	goes on in receive 0	waits.atto:31:7
+35	Worker#1	waits	waits.atto:36:5
+36	Worker#1	goes on	waits.atto:36:5
+37	Worker#1	stop
+38	main	goes on	waits.atto:51:3

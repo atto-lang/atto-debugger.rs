@@ -17,7 +17,7 @@ CREATE TABLE events (
   sequence BLOB NOT NULL CHECK(length(sequence)=8),
   actor TEXT NOT NULL,
   incarnation BLOB NOT NULL CHECK(length(incarnation)=8),
-  kind TEXT NOT NULL CHECK(kind IN ('spawn','send','receive','throw','raise','panic_notice','restart','stop','cancel','mailbox_pressure','scheduler_delay','catch')),
+  kind TEXT NOT NULL CHECK(kind IN ('spawn','send','receive','throw','raise','panic_notice','restart','stop','cancel','mailbox_pressure','scheduler_delay','catch','suspend','resume')),
   site BLOB CHECK(site IS NULL OR length(site)=8),
   PRIMARY KEY(instance,boot,sequence),
   FOREIGN KEY(instance,boot) REFERENCES streams(instance,boot)

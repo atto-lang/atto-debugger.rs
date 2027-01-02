@@ -1,0 +1,30 @@
+{
+  "config_sha256": "0308b528d9d2fce7d6aa82586ea49730c62245f49e8b8bd6a6c227b2fe3365e5",
+  "facts_sha256": "b94f953b9b1a3bb624427e57834fbe2a760af34289937daf9c934eb28e4fb7de",
+  "manifest_sha256": "db0fd4317d96e885c7b0ceee4b197e3c888b1e5799b8f0e9a0a5fb4c2ebacd26",
+  "schema": "atto-index-site-pins-v1",
+  "units": {
+    "counter.atto": {
+      "sites": [
+        "counter.atto::Counter.receive/1/site/0",
+        "counter.atto::Counter.receive/1/site/1",
+        "counter.atto::Counter.receive/1/site/2",
+        "counter.atto::Counter.receive/1/site/3",
+        "counter.atto::Counter.receive/1/site/4",
+        "counter.atto::Counter.receive/1/site/5",
+        "counter.atto::Counter.receive/1/site/6",
+        "counter.atto::main/0/site/0",
+        "counter.atto::main/0/site/1",
+        "counter.atto::main/0/site/2",
+        "counter.atto::main/0/site/3",
+        "counter.atto::main/0/site/4",
+        "counter.atto::main/0/site/5",
+        "counter.atto::main/0/site/6",
+        "counter.atto::main/0/site/7",
+        "counter.atto::main/0/site/8",
+        "counter.atto::main/0/site/9"
+      ],
+      "source_sha256": "b5eb5d45b5ef88300efed87d61e3b4e8494a436ad21e7fbf2b4739f2336594b9"
+    }
+  }
+}

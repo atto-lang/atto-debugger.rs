@@ -77,7 +77,7 @@ def die(n, stage):
         os._exit(73)
 
 def main():
-    require(blob(SCHEMA)=='186432decf17d4198ac01e8ad2c9224d23e9e144','schema bytes')
+    require(blob(SCHEMA)=='c795a8760d72e250d531137300cd4088a39484b3','schema bytes')
     require(blob(LEDGER)=='03345da3ab2bfe58c70da0a4e71a103c6b2c007b','ledger bytes')
     count=0
     for mode, stage in itertools.product(('DELETE','WAL'),range(1,7)):

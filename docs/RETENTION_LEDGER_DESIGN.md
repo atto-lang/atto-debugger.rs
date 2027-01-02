@@ -55,8 +55,11 @@ The design remains non-implementing; no existing database is changed.
 ## Exact v1 schema migration reference
 
 The synthetic `formal/retention_migration_reference.py` exercises an explicit
-candidate migration using the actual v1 schema blob
-186432decf17d4198ac01e8ad2c9224d23e9e144. Under one immediate transaction it
+candidate migration using the actual v1 schema. It and two other checks pin the Git
+blob of `src/schema.sql`: after a change, read them and update the pin in all three.
+The blob was 186432decf17d4198ac01e8ad2c9224d23e9e144 until the event kinds `catch`,
+`suspend` and `resume` were added; `tests/store.rs` checks that stores from before
+still open and migrate. Under one immediate transaction it
 checks the version and complete schema descriptors, creates a per-stream
 ledger (instance, boot), initializes baseline counts from retained rows,
 changes user_version to 2 and verifies foreign keys. No executescript call

@@ -99,6 +99,9 @@ fn mcp(endpoint: &str, allow: bool) -> (Child, impl FnMut(Value) -> Value) {
     let call = move |msg: Value| {
         writeln!(stdin, "{msg}").unwrap();
         stdin.flush().unwrap();
+        if msg.get("id").is_none() {
+            return Value::Null;
+        }
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
@@ -106,12 +109,22 @@ fn mcp(endpoint: &str, allow: bool) -> (Child, impl FnMut(Value) -> Value) {
     (child, call)
 }
 
+fn initialize_mcp(call: &mut impl FnMut(Value) -> Value) {
+    let init = call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}
+    }}));
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    let early = call(json!({"jsonrpc":"2.0","id":100,"method":"tools/list"}));
+    assert_eq!(early["error"]["code"], -32002);
+    call(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+}
+
 #[test]
 fn mcp_tools_respect_mutation_flag() {
     let d = demo("mcp-e2e", &[]);
     {
         let (mut child, mut call) = mcp(&d.endpoint, false);
-        call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}));
+        initialize_mcp(&mut call);
         let tools = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
         let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"debug_sites") && !names.contains(&"debug_trace"), "{names:?}");
@@ -122,7 +135,7 @@ fn mcp_tools_respect_mutation_flag() {
     }
     std::thread::sleep(Duration::from_millis(300)); // session released on disconnect
     let (mut child, mut call) = mcp(&d.endpoint, true);
-    call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+    initialize_mcp(&mut call);
     let r = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "debug_log", "arguments": {
         "sites": ["fn:Worker.respond"], "template": "{status} for {ctx.user}", "where": "status == 200", "ttl_secs": 30}}}));
     assert_eq!(r["result"]["isError"], false, "{r}");

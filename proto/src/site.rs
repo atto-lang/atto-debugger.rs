@@ -98,11 +98,13 @@ pub enum SiteSelector {
     Kind(SiteKind),
     /// Glob over the source file path.
     File(String),
+    /// One source line, written `pay.atto:12`.
+    Line { file: String, line: u32 },
 }
 
 impl SiteSelector {
     /// Parse the CLI form: `#12`, `id:<semantic>`, `fn:<glob>`, `kind:actor.send`,
-    /// `file:<glob>`; a bare word is a symbol glob.
+    /// `file:<glob>`, `FILE:LINE`; a bare word is a symbol glob.
     pub fn parse(s: &str) -> Result<Self, String> {
         if let Some(n) = s.strip_prefix('#') {
             return n.parse().map(Self::Ordinal).map_err(|_| format!("bad ordinal `{s}`"));
@@ -114,6 +116,9 @@ impl SiteSelector {
             return SiteKind::parse(v).map(Self::Kind).ok_or_else(|| format!("unknown site kind `{v}`"));
         }
         if s.is_empty() { return Err("empty site selector".into()); }
+        if let Some((file, line)) = s.rsplit_once(':') {
+            if let (false, Ok(line)) = (file.is_empty(), line.parse()) { return Ok(Self::Line { file: file.into(), line }); }
+        }
         Ok(Self::Symbol(s.into()))
     }
     pub fn matches(&self, site: &SiteDecl) -> bool {
@@ -123,9 +128,15 @@ impl SiteSelector {
             Self::Symbol(g) => glob(g, &site.symbol),
             Self::Kind(k) => site.kind == *k,
             Self::File(g) => glob(g, &site.file),
+            Self::Line { file, line } => site.line == *line && site.kind == SiteKind::Statement && names_file(file, &site.file),
         }
     }
-    pub fn is_build_portable(&self) -> bool { !matches!(self, Self::Ordinal(_)) }
+    pub fn is_build_portable(&self) -> bool { !matches!(self, Self::Ordinal(_) | Self::Line { .. }) }
+}
+
+/// `pay.atto` names `src/pay.atto`, as in other debuggers; a glob also works.
+pub fn names_file(wanted: &str, path: &str) -> bool {
+    glob(wanted, path) || path.strip_suffix(wanted).is_some_and(|dir| dir.ends_with('/'))
 }
 
 /// Iterative glob with `*` only; linear-time backtracking on the last star.
@@ -163,6 +174,18 @@ mod tests {
         assert!(glob("a*b*c", "axxbyyc"));
         assert!(!glob("a*b*c", "axxbyy"));
         assert!(!glob("Worker", "Worker.handle"));
+    }
+    #[test]
+    fn line_selectors_match_one_line_of_one_file() {
+        let SiteSelector::Line { file, line } = SiteSelector::parse("src/pay.atto:12").unwrap() else { panic!() };
+        assert_eq!((file.as_str(), line), ("src/pay.atto", 12));
+        let site = |file: &str, line, kind| SiteDecl { ordinal: 0, semantic_id: String::new(), kind, symbol: "f".into(), file: file.into(), line, fields: vec![] };
+        let s = SiteSelector::parse("pay.atto:12").unwrap();
+        assert!(s.matches(&site("src/pay.atto", 12, SiteKind::Statement)));
+        assert!(!s.matches(&site("src/pay.atto", 13, SiteKind::Statement)));
+        assert!(!s.matches(&site("src/pay.atto", 12, SiteKind::FnEntry)));
+        assert!(!s.matches(&site("src/repay.atto", 12, SiteKind::Statement)));
+        assert_eq!(SiteSelector::parse("svc::call").unwrap(), SiteSelector::Symbol("svc::call".into()));
     }
     #[test]
     fn selector_parse() {

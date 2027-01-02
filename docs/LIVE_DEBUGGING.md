@@ -56,8 +56,61 @@ Boundary analysis uses naming conventions on declared fields: `actor_id`,
 `to_supervisor`, `to_actor_type` on send/receive/boundary sites.
 
 A debug-off build is `Capability::Stripped`: every listener is refused.
-Real compiler backends do not emit this table yet. `demo-target` is a
-simulated runtime that embeds the agent exactly as generated code would.
+`atto-llvm --emit-debug-probes` emits this table and the guards, with one site
+per statement. `demo-target` is a simulated runtime for trying the tools.
+
+## Breakpoints in a running program
+
+Start the program once, with the debugger allowed. Then set and remove
+breakpoints while it runs, from the command line, a browser or an AI agent.
+
+```bash
+cargo build --release -p atto-debug-native -p atto-debug
+atto-llvm shop.atto -o shop --emit-debug-probes --debug-agent=target/release/libatto_debug_native.a
+ATTO_DEBUG=auto ATTO_DEBUG_BREAK=1 ./shop &
+
+atto-debug ps                         # Atto processes that are listening
+atto-debug attach pid:$!
+> break shop.atto:12 where subtotal > 5000 && member hold 60
+> stops                               # variables and call stack
+> eval 1 subtotal > 9000
+> step 1                              # or: step 1 into, step 1 out
+> resume 1
+```
+
+- `atto-debug web` shows the source. Click a line number to set a breakpoint.
+- `atto-debug mcp --allow-mutation` gives an AI agent the same controls. See [mcp](../mcp/README.md).
+- `--observe` attaches beside another debugger. A person can watch in the
+  browser what an AI agent does, and resume a thread that it holds.
+- A Unix process finds its socket directory through `ATTO_DEBUG_DIR`, then
+  `XDG_RUNTIME_DIR`, then a private directory in the temporary folder.
+
+### The debugging actor
+
+The debugger inside the process is a small actor of its own: it owns the table
+of breakpoints and takes its mail from the socket. It runs on host threads
+outside the guest scheduler. As a guest actor it could be stopped by its own
+breakpoints, or wait behind the actors it should inspect. No code is sent to
+the process or compiled in it: the line guards are already there, and the
+debugger arms them.
+
+### What keeps traffic moving
+
+- Breakpoints are off unless the operator starts the process with
+  `ATTO_DEBUG_BREAK=1`. Tracing and logging do not need it.
+- A breakpoint holds **one** thread at a time. Others run on, counted as
+  `passed_while_held`. A process holds at most 8 threads.
+- Each hold ends by itself: after 30 s, or `hold SECS` up to 300.
+- Every held thread runs on when the breakpoint is removed, replaced or expires
+  (`ttl`), or the controlling debugger detaches, disconnects or loses its lease.
+  A breakpoint cannot be `keep`. A debugger that is killed while the process
+  answers a waiting request is noticed when that wait ends, after at most 20 s.
+- A call stack lists the innermost 64 frames. Steps count all of them.
+- Values are copies. Nothing here can write guest state.
+
+A held native actor occupies its own thread, so its mail waits. On a runtime
+that runs many actors on one thread, all of them would wait. Prefer `trace`
+and `log` there.
 
 ## "Inserting code" without breaking sealed AOT
 
@@ -95,7 +148,8 @@ patch to the interpreter.
 
 - No guest-state writes and no guest allocation. Event rendering allocates on
   the host Rust heap, never the guest heap.
-- Never parks a guest worker. Every lock on the probe path is a bounded
+- Never parks a guest worker, except at a breakpoint the operator allowed (see
+  above). Every lock on the probe path is a bounded
   `try_lock` spin. Contention is counted as loss (`events_dropped`,
   `lost_observations`), never hidden.
 - Bounded fan-out: at most 8 patches per site and 64 per instance.
@@ -107,8 +161,9 @@ patch to the interpreter.
 ## Sessions, leases and the dead-man switch
 
 `hello` opens a session through `activation::Controller` (≤ 300s lease). Only
-one debugger session per instance at a time; a second debugger is refused
-explicitly. Front ends renew the lease every 30s, including idle REPL, web and
+one session per instance controls it; a second one is refused explicitly. Up
+to 8 observers (`--observe`) can attach beside it. They read, and may resume a
+held thread, but cannot change anything else. Front ends renew the lease every 30s, including idle REPL, web and
 MCP sessions. When a session ends, every `on_detach: revert` patch (the
 default) is removed. A session ends on explicit detach, on connection close,
 or when the lease lapses because the debugger died or the network partitioned.
@@ -145,6 +200,7 @@ each command on all members in parallel. Patches roll out through
 | Runtime `ATTO_DEBUG=` | Use |
 | --- | --- |
 | *(unset)* / `off` | default: no listener |
+| `auto` | a private Unix socket, found by `atto-debug ps` and `pid:N` targets |
 | `tcp:127.0.0.1:7420` | local attach; a non-loopback bind is refused without `ATTO_DEBUG_TOKEN` |
 | `unix:/run/app/debug.sock` | socket mode 0600; reach it through your access layer |
 | `stdio` | host dedicates stdin/stdout to ADP (`atto-debug launch --via stdio`) |
@@ -193,9 +249,12 @@ Through the atto CLI: `atto debug …` delegates to `atto-debug` on `PATH`.
 
 ## Not done (explicit)
 
-- No compiler backend emits the site table or guards yet. The next step is
-  AttoCoverage-style site maps from attoc (Java/LLVM) plus the guard lowering,
-  then differential tests per backend.
+- Only `atto-llvm` emits the site table and guards, for `int` and `bool`
+  variables. Java, JS, .NET, Rust, Cranelift and Wasm programs have no line
+  breakpoints yet.
+- No WebSocket endpoint in the process. Use TCP or a Unix socket; the web
+  console reaches a browser over HTTP.
+- The DAP server has no breakpoint or step support yet.
 - T3 precompiled patch modules (behavior changes) are design only.
 - No machine-code JIT tier; the closure tier is the compiled tier today.
 - TLS is not built in; deploy behind mTLS or Unix sockets.

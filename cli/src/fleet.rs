@@ -54,9 +54,15 @@ pub struct RolloutReport {
 }
 
 impl Fleet {
-    pub fn connect(targets: &[String], token: Option<&str>) -> Self {
+    pub fn connect(targets: &[String], token: Option<&str>) -> Self { Self::open(targets, |t| Client::connect(t, token)) }
+
+    /// Watch targets that another debugger may control.
+    pub fn observe(targets: &[String], token: Option<&str>) -> Self { Self::open(targets, |t| Client::observe(t, token)) }
+
+    fn open(targets: &[String], connect: impl Fn(&str) -> Result<Client, String> + Sync) -> Self {
+        let connect = &connect;
         let members = std::thread::scope(|s| {
-            let hs: Vec<_> = targets.iter().map(|t| s.spawn(move || Member { target: t.clone(), client: Client::connect(t, token) })).collect();
+            let hs: Vec<_> = targets.iter().map(|t| s.spawn(move || Member { target: t.clone(), client: connect(t) })).collect();
             hs.into_iter().map(|h| h.join().expect("connect thread")).collect()
         });
         Self { members }
@@ -83,6 +89,17 @@ impl Fleet {
             }).collect();
             hs.into_iter().map(|h| h.join().expect("fleet thread")).collect()
         })
+    }
+
+    /// Ask one instance, by name. The name may be left out while only one is attached.
+    pub fn one(&mut self, instance: Option<&str>, req: Request) -> Result<(String, Reply), String> {
+        let found: Vec<usize> = (0..self.members.len()).filter(|i| instance.is_none_or(|n| n == self.members[*i].instance())).collect();
+        match (found.as_slice(), instance) {
+            ([i], _) => { let (name, r) = self.on(&[*i], &req).remove(0); Ok((name, r?)) }
+            ([], Some(n)) => Err(format!("no attached instance is named `{n}`")),
+            ([], None) => Err("no instance attached".into()),
+            _ => Err(format!("name one instance: {}", self.members.iter().map(Member::instance).collect::<Vec<_>>().join(", "))),
+        }
     }
 
     pub fn mixed_builds(&self) -> bool {
@@ -182,8 +199,27 @@ impl Fleet {
     /// idle so an operator thinking (or an agent between tool calls) does not
     /// trip the dead-man switch. Stops when `f` returns false or input ends.
     pub fn lines_with_heartbeat<R: std::io::BufRead + Send + 'static>(&mut self, input: R, mut f: impl FnMut(&mut Fleet, String) -> bool) {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || { for l in input.lines() { let Ok(l) = l else { break }; if tx.send(l).is_err() { break; } } });
+        // Bound both the in-flight line and queued input while fleet calls run.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(1);
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Read};
+            let mut input = input;
+            loop {
+                let mut line = String::new();
+                let Ok(size) = (&mut input).take(65537).read_line(&mut line) else { break };
+                if size == 0 { break; }
+                if size > 65536 {
+                    eprintln!("a line is longer than 64 KiB; input ends here");
+                    break;
+                }
+                // The last line may end without a newline.
+                if line.ends_with('\n') { line.pop(); }
+                if line.ends_with('\r') { line.pop(); }
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         let mut last = std::time::Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_secs(5)) {

@@ -5,16 +5,20 @@
 //! trace fn:Pool.* where attempt >= 3 && ctx.tenant == "acme" cohort pct:5 ttl 120
 //! log kind:actor.send "send {msg} to {to_supervisor} for {ctx.user}" level warn
 //! count kind:supervisor.restart
+//! break shop.atto:12 where subtotal > 100 hold 60
 //! boundaries on            # arm supervisor/actor boundary monitoring
 //! boundaries               # read the boundary report
 //! jit on threshold 0       # flip the compiled-tier switch, promote immediately
 //! ```
 
-use atto_debug_proto::{Action, Cohort, OnDetach, PatchSpec, Request, SiteKind, SiteSelector};
+use atto_debug_proto::{Action, Cohort, OnDetach, PatchSpec, Request, SiteKind, SiteSelector, StepMode, DEFAULT_HOLD_MS};
 
 #[derive(Debug)]
 pub enum Cmd {
     Req(Request),
+    /// One held thread. The instance is needed only when several are attached.
+    Held { instance: Option<String>, req: Request },
+    Resolve(String, u32),
     Follow(std::time::Duration),
     Sleep(std::time::Duration),
     Help,
@@ -24,10 +28,16 @@ pub enum Cmd {
 pub const HELP: &str = "\
 commands:
   info                                 build identity, jit state, armed sites
-  sites [SELECTOR]                     list probe sites (#N, id:X, fn:GLOB, kind:K, file:GLOB)
+  sites [SELECTOR]                     list probe sites (#N, FILE:LINE, id:X, fn:GLOB, kind:K, file:GLOB)
+  resolve FILE LINE                    find exact breakpoint candidates on each attached build
   trace SELECTOR[,SELECTOR] [OPTS]     emit events with the site's declared fields
   log SELECTOR \"TEMPLATE\" [level L] [OPTS]  add a log statement at runtime ({field}, {ctx.user})
   count SELECTOR [OPTS]                count matches only
+  break SELECTOR [hold S] [OPTS]       hold the thread that gets there (FILE:LINE, fn:GLOB); off after S seconds (default 30)
+  stops                                threads held now, with their variables and call stack
+  resume [ID]                          let held threads run on (all without ID)
+  step ID [into|over|out]              run to the next statement (default over)
+  eval ID EXPR                         read-only expression over a held thread's variables
   boundaries on [ttl S] | boundaries   supervisor/actor boundary monitor and report
   tree                                 actors and supervisors
   patches | rm ID | rm all             list / remove patches
@@ -35,10 +45,11 @@ commands:
   events [N] | follow [SECS]           recent events / stream for SECS (default 30)
   sleep SECS | ping | detach | quit
 OPTS: where EXPR  cohort SPEC  ttl SECS  rate N  sample N  max N  id NAME  salt N  keep
+ID: a stop id, or INSTANCE/ID when several instances are attached
 cohort SPEC: all | pct:5 | users:a,b | tenants:acme | actor:Worker | sup:/root/db | tag:k=v  (join with +)
 ";
 
-const OPT_WORDS: [&str; 10] = ["where", "cohort", "ttl", "rate", "sample", "max", "id", "salt", "keep", "level"];
+const OPT_WORDS: [&str; 11] = ["where", "hold", "cohort", "ttl", "rate", "sample", "max", "id", "salt", "keep", "level"];
 
 /// Shell-like split (`"..."` keeps spaces, `\\"` escapes). Returns each token's raw text (quotes intact), so
 /// probe expressions keep their string literals.
@@ -75,6 +86,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
     let num = |s: Option<&&str>, what: &str| -> Result<u64, String> {
         s.ok_or(format!("{what} needs a number"))?.parse::<u64>().map_err(|_| format!("bad {what}"))
     };
+    if let Some(held) = held_command(&words, &raws)? { return Ok(held); }
+    if let ["resolve", file, source_line] = words.as_slice() {
+        let line = source_line.parse::<u32>().map_err(|_| "invalid source line")?;
+        if line == 0 || file.is_empty() || file.len() > 4096 { return Err("expected FILE LINE".into()); }
+        return Ok(Cmd::Resolve((*file).to_string(), line));
+    }
     Ok(Cmd::Req(match words.as_slice() {
         [] | ["help"] | ["?"] => return Ok(Cmd::Help),
         ["quit"] | ["exit"] | ["q"] => return Ok(Cmd::Quit),
@@ -92,6 +109,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ["jit", "on", "threshold", n] => Request::SetJit { enabled: true, threshold: Some(num(Some(n), "threshold")?) },
         ["events"] => Request::Poll { after_seq: 0, max: 50, wait_ms: 0 },
         ["events", n] => Request::Poll { after_seq: 0, max: num(Some(n), "count")? as usize, wait_ms: 0 },
+        ["stops"] => Request::Stops { after_id: 0, wait_ms: 0 },
+        ["resume"] | ["resume", "all"] => Request::Resume { stop_id: None },
         ["tree"] => Request::Tree,
         ["boundaries"] => Request::Boundaries,
         ["boundaries", "on", rest @ ..] => {
@@ -107,6 +126,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             apply_opts(&mut p, rest, &raw_tail(rest))?;
             Request::Apply { patch: p }
         }
+        ["break", sel, rest @ ..] => {
+            let mut p = PatchSpec::new(selectors(sel)?, Action::Break { hold_ms: DEFAULT_HOLD_MS });
+            apply_opts(&mut p, rest, &raw_tail(rest))?;
+            Request::Apply { patch: p }
+        }
         ["count", sel, rest @ ..] => {
             let mut p = PatchSpec::new(selectors(sel)?, Action::Count);
             apply_opts(&mut p, rest, &raw_tail(rest))?;
@@ -119,6 +143,33 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
         [w, ..] => return Err(format!("unknown or incomplete command `{w}` (try `help`)")),
     }))
+}
+
+/// How long `step` waits for the thread to reach its next statement.
+pub const STEP_WAIT_MS: u64 = 3_000;
+
+/// `ID` or `INSTANCE/ID`.
+pub fn stop_ref(s: &str) -> Result<(Option<String>, u64), String> {
+    let (instance, id) = s.rsplit_once('/').map_or((None, s), |(i, id)| (Some(i.to_string()), id));
+    Ok((instance, id.parse().map_err(|_| format!("`{s}` is not a stop id (see `stops`)"))?))
+}
+
+fn held_command(words: &[&str], raws: &[&str]) -> Result<Option<Cmd>, String> {
+    let (stop, make): (&str, Box<dyn Fn(u64) -> Request>) = match words {
+        ["resume", id] if *id != "all" => (id, Box::new(|id| Request::Resume { stop_id: Some(id) })),
+        ["step", id] => (id, Box::new(|stop_id| Request::Step { stop_id, mode: StepMode::Over, wait_ms: STEP_WAIT_MS })),
+        ["step", id, mode] => {
+            let mode = StepMode::parse(mode).ok_or("step into, over or out")?;
+            (id, Box::new(move |stop_id| Request::Step { stop_id, mode, wait_ms: STEP_WAIT_MS }))
+        }
+        ["eval", id, _, ..] => {
+            let expression = raws[2..].join(" ");
+            (id, Box::new(move |stop_id| Request::Evaluate { stop_id, expression: expression.clone() }))
+        }
+        _ => return Ok(None),
+    };
+    let (instance, id) = stop_ref(stop)?;
+    Ok(Some(Cmd::Held { instance, req: make(id) }))
 }
 
 pub fn boundary_patch() -> PatchSpec {
@@ -160,6 +211,11 @@ fn apply_opts(p: &mut PatchSpec, mut rest: &[&str], raw: &[String]) -> Result<()
             "salt" => { p.salt = n(0)?; &tail[1..] }
             "id" => { p.id = Some(val(0)?.to_string()); &tail[1..] }
             "keep" => { p.on_detach = OnDetach::Keep; tail }
+            "hold" => {
+                let ms = n(0)?.saturating_mul(1000);
+                match &mut p.action { Action::Break { hold_ms } => *hold_ms = ms, _ => return Err("`hold` only applies to `break`".into()) }
+                &tail[1..]
+            }
             "level" => {
                 match &mut p.action { Action::Log { level, .. } => *level = val(0)?.to_string(), _ => return Err("`level` only applies to `log`".into()) }
                 &tail[1..]
@@ -186,6 +242,20 @@ mod tests {
     fn where_keeps_string_literals_quoted() {
         let Cmd::Req(Request::Apply { patch }) = parse(r#"trace #1 where "ctx.tenant == \"acme\"" ttl 5"#).unwrap() else { panic!() };
         assert_eq!(patch.when.as_deref(), Some(r#"ctx.tenant == "acme""#));
+    }
+    #[test]
+    fn parses_breakpoints_and_held_thread_commands() {
+        let Cmd::Req(Request::Apply { patch }) = parse("break shop.atto:12 where subtotal > 100 && member hold 60 ttl 90").unwrap() else { panic!() };
+        assert_eq!(patch.sites, [SiteSelector::Line { file: "shop.atto".into(), line: 12 }]);
+        assert_eq!(patch.action, Action::Break { hold_ms: 60_000 });
+        assert_eq!((patch.when.as_deref(), patch.ttl_secs), (Some("subtotal > 100 && member"), 90));
+        for bad in ["break", "break a.atto:1 keep", "break a.atto:1 hold 9999", "trace a.atto:1 hold 3", "step 1 sideways", "step x", "resume a/b"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert!(matches!(parse("resume").unwrap(), Cmd::Req(Request::Resume { stop_id: None })));
+        assert!(matches!(parse("resume web-1/3").unwrap(), Cmd::Held { instance: Some(ref i), req: Request::Resume { stop_id: Some(3) } } if i == "web-1"));
+        assert!(matches!(parse("step 4").unwrap(), Cmd::Held { instance: None, req: Request::Step { stop_id: 4, mode: StepMode::Over, .. } }));
+        assert!(matches!(parse(r#"eval 4 ctx.user == "a b""#).unwrap(), Cmd::Held { req: Request::Evaluate { ref expression, .. }, .. } if expression == r#"ctx.user == "a b""#));
     }
     #[test]
     fn parses_log_and_rejects_garbage() {

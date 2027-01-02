@@ -16,7 +16,7 @@ artifact-binding = []
 sqlite-store = ["dep:rusqlite"]
 
 [workspace]
-members = [".", "proto", "agent", "dap", "cli"]
+members = [".", "proto", "agent", "native", "dap", "cli"]
 resolver = "2"
 
 [[bin]]

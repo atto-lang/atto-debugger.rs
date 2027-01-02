@@ -8,6 +8,7 @@ mod fleet;
 mod mcp;
 mod ops;
 mod render;
+mod source;
 #[path = "../../web/src/mod.rs"]
 mod web;
 
@@ -23,23 +24,28 @@ atto debug — attach to live Atto runtimes
 
 usage:
   atto-debug attach TARGET... [OPTIONS] [-c COMMAND]...   one target, or many (fleet)
+  atto-debug ps                                          debuggable Atto processes of this user
   atto-debug launch [OPTIONS] -- PROGRAM [ARGS...]        start PROGRAM with the agent dialing back
   atto-debug web    TARGET... [--port 7431] [--read-only] [OPTIONS]
-  atto-debug mcp    TARGET... [--allow-mutation] [OPTIONS]
+  atto-debug mcp    TARGET... [--allow-mutation | --read-only] [OPTIONS]
   atto-debug dap    TARGET... [--tenant-vm ID] [--allow-raw-memory] [OPTIONS]
   atto-debug demo-target [--listen EP] [--instance NAME] [--workers N] [--rate HZ] [--duration SECS] [--storm-every N]
   atto-debug studio        print the Atto Studio descriptor (protocol 1.0)
 
-TARGET: tcp:HOST:PORT | HOST:PORT | unix:PATH     (the runtime listens when started with ATTO_DEBUG=...)
+TARGET: pid:N | tcp:HOST:PORT | HOST:PORT | unix:PATH   (the runtime listens when started with ATTO_DEBUG=...)
+        Without a target, the one process that `ps` lists is used.
 OPTIONS:
   --token T              session token (or ATTO_DEBUG_TOKEN)
   --targets-file FILE    one target per line (# comments)
   --stages 1,25,100      instance canary: cumulative % of instances per stage
   --hold SECS            health hold between stages (default 0)
   --max-dropped N        roll back if a patched instance drops more events during a hold (default 1000)
+  --observe              watch beside another debugger; change nothing, but may resume held threads
+  --source-root DIR      where to find source files that are not at their build path (repeatable)
   --via tcp|stdio        launch transport (default tcp, loopback reverse attach)
 
-runtime side:  ATTO_DEBUG=tcp:127.0.0.1:7420 | unix:/run/app/debug.sock | stdio | connect:tcp:H:P   (default off)
+runtime side:  ATTO_DEBUG=auto (found by pid) | tcp:127.0.0.1:7420 | unix:/run/app/debug.sock | stdio | connect:tcp:H:P   (default off)
+               ATTO_DEBUG_BREAK=1 lets a debugger hold threads at breakpoints   (default off)
 ";
 
 struct Opts {
@@ -49,6 +55,8 @@ struct Opts {
     plan: Rollout,
     port: u16,
     read_only: bool,
+    observe: bool,
+    source_roots: Vec<std::path::PathBuf>,
     allow_mutation: bool,
     via: String,
     program: Vec<String>,
@@ -57,7 +65,7 @@ struct Opts {
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts { targets: vec![], token: std::env::var("ATTO_DEBUG_TOKEN").ok().filter(|t| !t.is_empty()), commands: vec![],
-        plan: Rollout::default(), port: 7431, read_only: false, allow_mutation: false, via: "tcp".into(), program: vec![], kv: HashMap::new() };
+        plan: Rollout::default(), port: 7431, read_only: false, allow_mutation: false, observe: false, source_roots: vec![], via: "tcp".into(), program: vec![], kv: HashMap::new() };
     let mut i = 0;
     let val = |i: &mut usize| -> Result<String, String> { *i += 1; args.get(*i).cloned().ok_or_else(|| format!("{} needs a value", args[*i - 1])) };
     while i < args.len() {
@@ -76,6 +84,8 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--port" => o.port = val(&mut i)?.parse().map_err(|_| "bad --port")?,
             "--read-only" => o.read_only = true,
             "--allow-mutation" => o.allow_mutation = true,
+            "--observe" => o.observe = true,
+            "--source-root" => o.source_roots.push(val(&mut i)?.into()),
             "--via" => o.via = val(&mut i)?,
             s if s.starts_with("--") => { let k = s[2..].to_string(); let v = val(&mut i)?; o.kv.insert(k, v); }
             s => o.targets.push(s.to_string()),
@@ -85,9 +95,41 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     Ok(o)
 }
 
+#[cfg(unix)]
+fn processes() -> Result<Vec<u32>, String> { atto_debug_agent::discovery::running().map_err(|e| e.to_string()) }
+#[cfg(not(unix))]
+fn processes() -> Result<Vec<u32>, String> { Ok(Vec::new()) }
+
+fn only_process() -> Result<String, String> {
+    match processes()?.as_slice() {
+        [pid] => Ok(format!("pid:{pid}")),
+        [] => Err("no target given, and no Atto process is listening (start one with ATTO_DEBUG=auto)".into()),
+        many => Err(format!("name a target: {}", many.iter().map(|p| format!("pid:{p}")).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+fn list_processes(token: Option<&str>) -> Result<(), String> {
+    let pids = processes()?;
+    if pids.is_empty() { println!("no Atto process is listening (start one with ATTO_DEBUG=auto)"); return Ok(()); }
+    println!("{:<12} {:<24} {:<11} {:>5} {:>7}  CLIENTS", "TARGET", "INSTANCE", "BREAKPOINTS", "HELD", "PATCHES");
+    for pid in pids {
+        let target = format!("pid:{pid}");
+        let info = Client::observe(&target, token).and_then(|mut c| { let me = c.build.clone(); c.ok(atto_debug_proto::Request::Info).map(|r| (me, r)) });
+        match info {
+            Ok((build, atto_debug_proto::Reply::Info { breakpoints_allowed, held_threads, patches, clients, .. })) => {
+                let others: Vec<String> = clients.iter().filter(|c| c.controls).map(|c| c.client.clone()).collect();
+                println!("{target:<12} {:<24} {:<11} {held_threads:>5} {patches:>7}  {}", build.instance, if breakpoints_allowed { "allowed" } else { "off" }, if others.is_empty() { "-".into() } else { others.join(", ") });
+            }
+            Ok(_) => println!("{target:<12} unexpected reply"),
+            Err(e) => println!("{target:<12} {e}"),
+        }
+    }
+    Ok(())
+}
+
 fn connect_fleet(o: &Opts) -> Result<Fleet, String> {
-    if o.targets.is_empty() { return Err("no targets given".into()); }
-    let f = Fleet::connect(&o.targets, o.token.as_deref());
+    let found = if o.targets.is_empty() { vec![only_process()?] } else { o.targets.clone() };
+    let f = if o.observe { Fleet::observe(&found, o.token.as_deref()) } else { Fleet::connect(&found, o.token.as_deref()) };
     let ok = f.members.iter().filter(|m| m.client.is_ok()).count();
     for m in &f.members {
         match &m.client {
@@ -106,6 +148,10 @@ fn run_line(fleet: &mut Fleet, line: &str, plan: &Rollout, out: &mut impl Write)
         Ok(Cmd::Help) => { let _ = write!(out, "{}", commands::HELP); }
         Ok(Cmd::Follow(d)) => follow(fleet, d, out),
         Ok(Cmd::Sleep(d)) => std::thread::sleep(d),
+        Ok(Cmd::Held { instance, req }) => { let _ = write!(out, "{}", ops::held_text(fleet, instance.as_deref(), req)); }
+        Ok(Cmd::Resolve(file, line)) => {
+            let _ = writeln!(out, "{}", ops::resolve(fleet, &file, line));
+        }
         Ok(Cmd::Req(req)) => {
             let detach = matches!(req, atto_debug_proto::Request::Detach);
             let _ = write!(out, "{}", ops::exec_text(fleet, req, plan));
@@ -213,7 +259,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some((sub, rest)) = args.split_first() else { print!("{USAGE}"); return };
     let result = (|| -> Result<(), String> {
-        let o = parse_opts(rest)?;
+        let mut o = parse_opts(rest)?;
+        if o.read_only && !matches!(sub.as_str(), "web" | "mcp") {
+            return Err("--read-only is for `web` and `mcp`".into());
+        }
+        if o.read_only { o.allow_mutation = false; }
         match sub.as_str() {
             "-h" | "--help" | "help" => { print!("{USAGE}"); Ok(()) }
             "studio" if rest.is_empty() => {
@@ -223,15 +273,17 @@ fn main() {
                 Ok(())
             }
             "-V" | "--version" => { println!("atto-debug {}", env!("CARGO_PKG_VERSION")); Ok(()) }
+            "ps" => list_processes(o.token.as_deref()),
             "attach" => { let mut f = connect_fleet(&o)?; repl(&mut f, &o); Ok(()) }
             "launch" => launch(&o),
             "web" => {
                 let f = connect_fleet(&o)?;
-                web::serve(f, o.port, o.read_only, o.plan.clone(), |url| { println!("atto debug console: {url}"); let _ = std::io::stdout().flush(); })
+                let config = web::Config { port: o.port, read_only: o.read_only, observe: o.observe, source_roots: o.source_roots.clone(), plan: o.plan.clone() };
+                web::serve(f, config, |url| { println!("atto debug console: {url}"); let _ = std::io::stdout().flush(); })
             }
             "mcp" => {
                 let f = connect_fleet(&o)?;
-                mcp::Server::new(f, o.allow_mutation).serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+                mcp::Server::new(f, o.allow_mutation).with_source_roots(o.source_roots.clone()).serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
                 Ok(())
             }
             "dap" => {

@@ -8,15 +8,20 @@ const HOSTILE = '<img src=x onerror=alert(1)>';
 let bin;
 before(() => { bin = build('cli/Cargo.toml', 'atto-debug'); });
 
-async function consoleFor(t, { instance = 'web-e2e', flags = [] } = {}) {
+async function startDemo(t, instance, env = {}) {
   const demo = await start(bin, ['demo-target', '--listen', 'tcp:127.0.0.1:0', '--instance', instance,
-    '--duration', '120', '--storm-every', '50'], /ATTO_DEBUG_LISTENING (\S+)/);
+    '--duration', '120', '--storm-every', '50'], /ATTO_DEBUG_LISTENING (\S+)/, env);
   t.after(demo.stop);
+  return demo;
+}
+async function consoleOn(t, demo, flags = []) {
   const web = await start(bin, ['web', demo.match[1], '--port', '0', ...flags],
     /(http:\/\/127\.0\.0\.1:\d+)\/#token=([0-9a-f]{32})/);
   t.after(web.stop);
   return { url: web.match[0], origin: web.match[1], token: web.match[2], demo };
 }
+const consoleFor = async (t, { instance = 'web-e2e', flags = [], env = {} } = {}) =>
+  consoleOn(t, await startDemo(t, instance, env), flags);
 const command = async (page, text) => {
   await page.fill('#cmd', text);
   await page.click('#f button');
@@ -125,4 +130,34 @@ test('another website cannot read or drive the console', async t => {
     catch { return 'blocked'; }
   }, [origin, token]);
   assert.equal(outcome, 'blocked');
+});
+
+test('a held thread shows its variables, can be evaluated and runs on', async t => {
+  const { url } = await consoleFor(t, { env: { ATTO_DEBUG_BREAK: '1' } });
+  const page = await openPage(t, ENGINES[0]);
+  await page.goto(url);
+  await eventually(page, '#inst', /allowed/);
+  await command(page, 'break fn:Worker.respond where status == 200 hold 60');
+  await eventually(page, '#stops', /Worker\.respond[\s\S]*status\s*200/);
+  await page.fill('.eval input', 'status >= 200');
+  await page.click('.eval button');
+  await eventually(page, '[data-answer]', /^true/);
+  await page.click('#patches [data-remove]');
+  await eventually(page, '#stops', /No thread is held/);
+  assert.deepEqual(page.problems, []);
+});
+
+test('a console that only watches offers Resume and no other control', async t => {
+  const demo = await startDemo(t, 'watched', { ATTO_DEBUG_BREAK: '1' });
+  const controlling = await consoleOn(t, demo), watching = await consoleOn(t, demo, ['--observe']);
+  const page = await openPage(t, ENGINES[0]), other = await openPage(t, ENGINES[0]);
+  await page.goto(controlling.url);
+  await command(page, 'break fn:Worker.respond hold 60');
+  await other.goto(watching.url);
+  await eventually(other, '#summary', /watching/);
+  await other.waitForSelector('[data-run=resume]');
+  assert.equal(await other.locator('[data-run=step], [data-remove]').count(), 0);
+  await other.click('[data-run=resume]');
+  await eventually(other, '#out', /resumed \d+/);
+  assert.deepEqual([...page.problems, ...other.problems], []);
 });

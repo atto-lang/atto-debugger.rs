@@ -3,11 +3,12 @@
 
 use crate::fleet::{Fleet, Outcome, Rollout};
 use crate::render;
-use atto_debug_proto::{Reply, Request};
+use atto_debug_proto::{site::names_file, Reply, Request, SiteKind};
 use serde_json::{json, Value};
 
 pub fn is_mutation(req: &Request) -> bool {
-    matches!(req, Request::Apply { .. } | Request::Remove { .. } | Request::SetJit { .. } | Request::Detach)
+    matches!(req, Request::Apply { .. } | Request::Remove { .. } | Request::SetJit { .. } | Request::Detach
+        | Request::Resume { .. } | Request::Step { .. })
 }
 
 fn outcome_json(o: &Outcome) -> Value {
@@ -35,6 +36,16 @@ pub fn exec_json(fleet: &mut Fleet, req: Request, plan: &Rollout, log: &mut dyn 
         Ok(reply) => json!({"instance": n, "ok": true, "reply": reply}),
         Err(e) => json!({"instance": n, "ok": false, "error": e}),
     }).collect::<Vec<_>>()})
+}
+
+/// Ask the instance that holds a thread. `instance` may be left out while only one is attached.
+pub fn held_json(fleet: &mut Fleet, instance: Option<&str>, req: Request) -> Result<Value, String> {
+    let (name, reply) = fleet.one(instance, req)?;
+    Ok(json!({"instance": name, "reply": reply}))
+}
+
+pub fn held_text(fleet: &mut Fleet, instance: Option<&str>, req: Request) -> String {
+    fleet.one(instance, req).map_or_else(|e| format!("error: {e}\n"), |(_, r)| render::reply(&r))
 }
 
 pub fn exec_text(fleet: &mut Fleet, req: Request, plan: &Rollout) -> String {
@@ -70,4 +81,35 @@ pub fn exec_text(fleet: &mut Fleet, req: Request, plan: &Rollout) -> String {
         out.push_str(&text);
     }
     out
+}
+
+/// Resolve separately on each connection. Never silently choose the next line.
+pub fn resolve(fleet: &mut Fleet, file: &str, line: u32) -> Value {
+    if file.is_empty() || file.len() > 4096 || line == 0 {
+        return json!({"error":"expected file and positive line"});
+    }
+    let mut instances = Vec::new();
+    for member in &mut fleet.members {
+        let name = member.instance().to_owned();
+        let result = match &mut member.client {
+            Ok(client) => match client.ok(Request::Sites { filter: None, limit: 500 }) {
+                Ok(Reply::Sites { sites, total, .. }) => {
+                    let complete = sites.len() == total;
+                    let on_line: Vec<_> = sites.iter().filter(|s| s.line == line && names_file(file, &s.file)).collect();
+                    // `break FILE:LINE` holds at the statement, not at a function entry on the same line.
+                    let statement = on_line.iter().any(|s| s.kind == SiteKind::Statement);
+                    let candidates: Vec<_> = on_line.into_iter().filter(|s| !statement || s.kind == SiteKind::Statement).collect();
+                    let status = if !complete { "incomplete" } else {
+                        match candidates.len() { 0 => "unavailable", 1 => "exact", _ => "ambiguous" }
+                    };
+                    json!({"instance":name,"ok":true,"build":client.build,"status":status,
+                           "sites":candidates,"catalog_total":total})
+                }
+                _ => json!({"instance":name,"ok":false,"error":"site catalog unavailable"}),
+            },
+            Err(_) => json!({"instance":name,"ok":false,"error":"disconnected"}),
+        };
+        instances.push(result);
+    }
+    json!({"instances":instances,"file":file,"line":line,"armed":false})
 }

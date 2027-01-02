@@ -7,8 +7,8 @@
 use crate::commands::{self, Cmd};
 use maud::{html, Markup, PreEscaped};
 use crate::fleet::{Fleet, Rollout};
-use crate::ops;
-use atto_debug_proto::Request;
+use crate::{ops, source};
+use atto_debug_proto::{Reply, Request};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,8 +20,16 @@ struct State {
     fleet: Mutex<Fleet>,
     events: Mutex<(u64, VecDeque<Value>)>,
     token: String,
-    read_only: bool,
-    plan: Rollout,
+    config: Config,
+}
+
+pub struct Config {
+    pub port: u16,
+    pub read_only: bool,
+    /// Attached as an observer: another debugger controls the processes.
+    pub observe: bool,
+    pub source_roots: Vec<std::path::PathBuf>,
+    pub plan: Rollout,
 }
 
 fn token_from_entropy(mut source: impl Read) -> std::io::Result<String> {
@@ -46,10 +54,12 @@ mod entropy_tests {
     }
 }
 
-pub fn serve(fleet: Fleet, port: u16, read_only: bool, plan: Rollout, on_ready: impl FnOnce(String)) -> Result<(), String> {
+pub fn serve(mut fleet: Fleet, config: Config, on_ready: impl FnOnce(String)) -> Result<(), String> {
+    let port = config.port;
+    fleet.broadcast(&Request::Identify { client: "web console".into() });
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let state = Arc::new(State { fleet: Mutex::new(fleet), events: Mutex::new((0, VecDeque::new())), token: random_token().map_err(|e| format!("secure entropy unavailable: {e}"))?, read_only, plan });
+    let state = Arc::new(State { fleet: Mutex::new(fleet), events: Mutex::new((0, VecDeque::new())), token: random_token().map_err(|e| format!("secure entropy unavailable: {e}"))?, config });
     on_ready(format!("http://{addr}/#token={}", state.token));
     {
         let st = state.clone();
@@ -123,7 +133,7 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
     r.read_exact(&mut body)?;
 
     if method == "GET" && (path == "/" || path == "/index.html") {
-        return respond(&stream, "200 OK", "text/html; charset=utf-8", render_page(st.read_only).as_bytes());
+        return respond(&stream, "200 OK", "text/html; charset=utf-8", render_page(st.config.read_only).as_bytes());
     }
     if !path.starts_with("/api/") { return respond(&stream, "404 Not Found", "text/plain", b"not found"); }
     // Constant-time token comparison (length-independent fold).
@@ -138,10 +148,13 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
         ("GET", "/api/state") => {
             let mut f = st.fleet.lock().unwrap();
             let mut sink = |_l: String| {};
-            let info = ops::exec_json(&mut f, Request::Info, &st.plan, &mut sink);
-            let patches = ops::exec_json(&mut f, Request::Patches, &st.plan, &mut sink);
-            let boundaries = ops::exec_json(&mut f, Request::Boundaries, &st.plan, &mut sink);
-            json_ok(json!({"info": info, "patches": patches, "boundaries": boundaries, "read_only": st.read_only}))
+            let info = ops::exec_json(&mut f, Request::Info, &st.config.plan, &mut sink);
+            let patches = ops::exec_json(&mut f, Request::Patches, &st.config.plan, &mut sink);
+            let boundaries = ops::exec_json(&mut f, Request::Boundaries, &st.config.plan, &mut sink);
+            let stops = ops::exec_json(&mut f, Request::Stops { after_id: 0, wait_ms: 0 }, &st.config.plan, &mut sink);
+            let lines = patch_lines(&mut f);
+            let mode = if st.config.read_only { "read_only" } else if st.config.observe { "observe" } else { "control" };
+            json_ok(json!({"info": info, "patches": patches, "boundaries": boundaries, "stops": stops, "lines": lines, "mode": mode, "read_only": st.config.read_only}))
         }
         ("GET", "/api/events") => {
             let after: u64 = path.split_once("after=").and_then(|(_, v)| v.split('&').next()?.parse().ok()).unwrap_or(0);
@@ -149,17 +162,33 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
             let evs: Vec<&Value> = g.1.iter().filter(|e| e["n"].as_u64().unwrap_or(0) > after).collect();
             json_ok(json!({"events": evs, "last": g.0}))
         }
+        ("GET", "/api/source") => {
+            let (instance, file) = (query(&path, "instance"), query(&path, "file"));
+            let mut f = st.fleet.lock().unwrap();
+            json_ok(source::open(&mut f, instance.as_deref(), file.as_deref(), &st.config.source_roots))
+        }
         ("POST", "/api/cmd") => {
             let v: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
             let cmd = v["command"].as_str().unwrap_or("");
             let parsed = commands::parse(cmd);
             let out = match parsed {
+                Ok(Cmd::Resolve(file, line)) => {
+                    let mut f = st.fleet.lock().unwrap();
+                    json!({"text": ops::resolve(&mut f, &file, line).to_string()})
+                }
                 Ok(Cmd::Req(req)) => {
-                    if st.read_only && ops::is_mutation(&req) {
-                        json!({"error": "console is read-only (restart without --read-only to change running processes)"})
+                    if st.config.read_only && ops::is_mutation(&req) {
+                        json!({"error": READ_ONLY})
                     } else {
                         let mut f = st.fleet.lock().unwrap();
-                        json!({"text": ops::exec_text(&mut f, req, &st.plan)})
+                        json!({"text": ops::exec_text(&mut f, req, &st.config.plan)})
+                    }
+                }
+                Ok(Cmd::Held { instance, req }) => {
+                    if st.config.read_only && ops::is_mutation(&req) {
+                        json!({"error": READ_ONLY})
+                    } else {
+                        json!({"text": ops::held_text(&mut st.fleet.lock().unwrap(), instance.as_deref(), req)})
                     }
                 }
                 Ok(Cmd::Help) => json!({"text": commands::HELP}),
@@ -170,6 +199,40 @@ fn handle(st: &State, stream: TcpStream) -> std::io::Result<()> {
         }
         _ => respond(&stream, "404 Not Found", "text/plain", b"not found"),
     }
+}
+
+const READ_ONLY: &str = "console is read-only (restart without --read-only to change running processes)";
+
+/// The source lines behind each patch, by instance and patch id.
+fn patch_lines(fleet: &mut Fleet) -> Value {
+    let mut out = json!({});
+    for (name, reply) in fleet.broadcast(&Request::Patches) {
+        let Ok(Reply::Patches { patches }) = reply else { continue };
+        if patches.is_empty() { continue; }
+        let Ok((sites, _, _)) = source::sites(fleet, Some(&name)) else { continue };
+        for p in patches {
+            let lines: Vec<Value> = sites.iter().filter(|s| p.sites.contains(&s.ordinal)).map(|s| json!({"file": s.file, "line": s.line})).collect();
+            out[&name][&p.id] = json!(lines);
+        }
+    }
+    out
+}
+
+/// One percent-decoded query parameter.
+fn query(path: &str, name: &str) -> Option<String> {
+    let value = path.split_once('?')?.1.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('='))?;
+    let (mut out, mut bytes) = (Vec::new(), value.bytes());
+    while let Some(b) = bytes.next() {
+        out.push(match b {
+            b'+' => b' ',
+            b'%' => {
+                let hex = [bytes.next()?, bytes.next()?];
+                u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?
+            }
+            b => b,
+        });
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Server-rendered console page (maud). The read-only badge is rendered
@@ -191,8 +254,24 @@ fn render_page(read_only: bool) -> String {
                     span id="summary" { "connecting…"
                         @if read_only { " · read-only" }
                     }
+                    span id="clients" {}
                 }
                 main {
+                    section {
+                        h2 { "Source" }
+                        div class="row" {
+                            label { "Instance " select id="at" disabled {} }
+                            label { "File " select id="file" disabled {} }
+                            span id="match" class="mute" {}
+                        }
+                        div class="row" {
+                            label class="grow" { "Only when " input id="where" autocomplete="off" placeholder="subtotal > 5000" {} }
+                            label { "Hold (s) " input id="hold" type="number" min="1" max="300" value="30" {} }
+                        }
+                        div id="source" tabindex="0" role="region" aria-label="Source code" {}
+                    }
+                    section { h2 { "Held threads" } div id="stops" aria-live="polite" {} }
+                    section class="wide" { h2 { "Breakpoints and probes" } table id="patches" {} }
                     section class="wide" {
                         h2 { "Command" }
                         form id="f" {
@@ -202,7 +281,6 @@ fn render_page(read_only: bool) -> String {
                         pre id="out" class="mute" { "Commands run on every attached instance. Patches roll out with the configured stages and roll back on failure." }
                     }
                     section { h2 { "Instances" } table id="inst" {} }
-                    section { h2 { "Patches" } table id="patches" {} }
                     section { h2 { "Supervisor boundaries" } div id="bound" {} }
                     section { h2 { "Events" } pre id="events" {} }
                 }
@@ -213,53 +291,8 @@ fn render_page(read_only: bool) -> String {
     markup.into_string()
 }
 
-const CSS: &str = r##":root{--bg:#fbfbfa;--fg:#1d1d1b;--mute:#6b6b66;--line:#e4e3df;--card:#fff;--acc:#2f5bd3;--bad:#b3261e;--ok:#1e7a46;color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ecebe7;--mute:#9a9993;--line:#2c2c2a;--card:#1d1d1c;--acc:#7c9cff;--bad:#ff8a80;--ok:#6fd49b}}
-*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}
-header{display:flex;gap:16px;align-items:baseline;padding:14px 20px;border-bottom:1px solid var(--line)}
-h1{font-size:16px;margin:0}header span{color:var(--mute)}
-main{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;padding:16px 20px}
-section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;min-width:0;overflow-x:auto}
-h2{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:0 0 8px}
-table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--mute);font-weight:500}.num{text-align:right;font-variant-numeric:tabular-nums}
-pre{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0;white-space:pre-wrap;word-break:break-word}
-#events{height:340px;overflow:auto}#out{max-height:260px;overflow:auto}
-form{display:flex;gap:8px;margin-bottom:8px}input{flex:1;font:13px ui-monospace,Menlo,monospace;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
-button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer}
-.bad{color:var(--bad)}.ok{color:var(--ok)}.wide{grid-column:1/-1}.mute{color:var(--mute)}"##;
-const JS: &str = r##"const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';
-const api=(p,o={})=>fetch(p,{...o,headers:{'X-Atto-Debug-Token':token,'Content-Type':'application/json'}}).then(r=>r.json());
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let last=0;
-async function state(){
-  const s=await api('/api/state');
-  const inst=s.info.instances||[];
-  document.getElementById('summary').textContent=inst.length+' instance(s)'+(s.read_only?' · read-only':'');
-  document.getElementById('inst').innerHTML='<tr><th>instance</th><th>profile</th><th class=num>armed</th><th class=num>patches</th><th>jit</th><th class=num>dropped</th></tr>'+inst.map(i=>{
-    if(!i.ok) return `<tr><td>${esc(i.instance)}</td><td colspan=5 class=bad>${esc(i.error)}</td></tr>`;
-    const r=i.reply;return `<tr><td>${esc(i.instance)}</td><td>${esc(r.build.profile)}</td><td class=num>${r.armed_sites}/${r.sites}</td><td class=num>${r.patches}</td><td>${r.jit.enabled?'on':'off'} (${r.jit.compiled_patches})</td><td class=num>${r.events_dropped}</td></tr>`}).join('');
-  const rows=[];for(const i of s.patches.instances||[]){if(!i.ok)continue;for(const p of i.reply.patches)rows.push(`<tr><td>${esc(i.instance)}</td><td>${esc(p.id)}</td><td>${esc(p.action.type)}</td><td>${esc(p.state)}</td><td>${esc(p.tier)}</td><td class=num>${p.matched}/${p.evaluated}</td><td class=num>${p.emitted}</td><td class=num>${p.outside_cohort}</td><td class=num>${Math.round(p.expires_in_ms/1000)}s</td></tr>`)}
-  document.getElementById('patches').innerHTML='<tr><th>instance</th><th>id</th><th>action</th><th>state</th><th>tier</th><th class=num>match/eval</th><th class=num>emit</th><th class=num>cohort-out</th><th class=num>ttl</th></tr>'+(rows.join('')||'<tr><td colspan=9 class=mute>no patches</td></tr>');
-  let b='';for(const i of s.boundaries.instances||[]){if(!i.ok)continue;const r=i.reply.report;
-    b+=`<p><b>${esc(i.instance)}</b> ${r.monitoring?'<span class=ok>monitoring</span>':'<span class=mute>off — run <code>boundaries on</code></span>'}</p>`;
-    if(r.edges.length)b+='<table><tr><th>from</th><th>to</th><th class=num>msgs</th></tr>'+r.edges.map(e=>`<tr><td>${esc(e.from_supervisor)} <span class=mute>${esc(e.from_actor_type)}</span></td><td>${esc(e.to_supervisor)} <span class=mute>${esc(e.to_actor_type)}</span></td><td class=num>${e.messages}</td></tr>`).join('')+'</table>';
-    if(r.restarts.length)b+='<table><tr><th>supervisor</th><th>actor</th><th class=num>restarts</th><th class=num>recent</th><th class=num>escalations</th></tr>'+r.restarts.map(x=>`<tr><td>${esc(x.supervisor)}</td><td>${esc(x.actor_type)}</td><td class=num>${x.restarts}</td><td class=num>${x.recent}</td><td class=num>${x.escalations}</td></tr>`).join('')+'</table>';
-    for(const f of r.findings)b+=`<p class=bad>${esc(f)}</p>`}
-  document.getElementById('bound').innerHTML=b;
-}
-async function events(){
-  const r=await api('/api/events?after='+last);const el=document.getElementById('events');
-  const atEnd=el.scrollTop+el.clientHeight>=el.scrollHeight-4;
-  for(const e of r.events){el.textContent+=`${e.instance}  ${e.text}\n`}
-  last=r.last;if(el.textContent.length>200000)el.textContent=el.textContent.slice(-150000);
-  if(atEnd)el.scrollTop=el.scrollHeight;
-}
-document.getElementById('f').onsubmit=async ev=>{ev.preventDefault();const c=document.getElementById('cmd').value;
-  const r=await api('/api/cmd',{method:'POST',body:JSON.stringify({command:c})});
-  const o=document.getElementById('out');o.className=r.error?'bad':'';o.textContent=r.error||((r.log||[]).join('\n')+(r.text||''));state()};
-const tick=()=>Promise.all([state(),events()]).catch(e=>document.getElementById('summary').textContent='error: '+e);
-tick();setInterval(tick,1500);"##;
+const CSS: &str = include_str!("console.css");
+const JS: &str = include_str!("console.js");
 
 
 #[cfg(test)]

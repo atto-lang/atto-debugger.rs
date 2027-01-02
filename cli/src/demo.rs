@@ -75,6 +75,7 @@ pub fn run(opts: DemoOpts) -> Result<(), String> {
         pid: std::process::id(),
     };
     let mut cfg = AgentConfig::new(build, sites());
+    cfg.allow_breakpoints = std::env::var("ATTO_DEBUG_BREAK").is_ok_and(|v| v == "1");
     cfg.token = opts.token.clone().or_else(|| std::env::var("ATTO_DEBUG_TOKEN").ok().filter(|t| !t.is_empty()));
     let agent = Agent::new(cfg);
 

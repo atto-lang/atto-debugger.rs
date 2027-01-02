@@ -18,6 +18,9 @@
 //! (verified programs, capped patches per site), explicit loss accounting.
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+pub mod discovery;
+pub mod pause;
 pub mod semantic;
 pub mod transport;
 
@@ -26,10 +29,11 @@ pub use atto_debugger::activation::Capability;
 
 use atto_debug_proto::program::{Env, Program, Template, Tier, Value};
 use atto_debug_proto::{
-    Action, ActorInfo, BoundaryEdge, BoundaryReport, BuildIdentity, Cohort, DebugCapability, Event,
+    Action, ActorInfo, AttachedClient, BoundaryEdge, BoundaryReport, BuildIdentity, Cohort, DebugCapability, Event,
     JitState, OnDetach, PatchSpec, PatchState, PatchStatus, Reply, Request, RequestCtx, RestartStat,
-    SemanticDebugError, SiteDecl, SiteKind, ADP_VERSION,
+    SemanticDebugError, SiteDecl, SiteKind, SourceFile, ADP_VERSION,
 };
+use pause::{client_name, observer_may, MAX_WAIT_MS};
 use atto_debugger::activation::{Controller, Generation, SessionId, MAX_SESSION_DURATION};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
@@ -50,12 +54,17 @@ pub struct AgentConfig {
     pub ring_capacity: usize,
     pub storm_window: Duration,
     pub storm_threshold: u64,
+    /// Off unless the operator asks: a breakpoint holds a guest thread.
+    pub allow_breakpoints: bool,
+    /// Digest of each source file the site table names, for clients that show source.
+    pub sources: Vec<SourceFile>,
 }
 
 impl AgentConfig {
     pub fn new(build: BuildIdentity, sites: Vec<SiteDecl>) -> Self {
         Self { build, sites, capability: Capability::Dynamic, token: None, ring_capacity: 8192,
-            storm_window: Duration::from_secs(10), storm_threshold: 5 }
+            storm_window: Duration::from_secs(10), storm_threshold: 5,
+            allow_breakpoints: false, sources: Vec::new() }
     }
 }
 
@@ -80,12 +89,17 @@ struct PatchRt {
     rate_limited: AtomicU64,
     rate_window: AtomicU64,
     rate_count: AtomicU32,
+    /// A breakpoint holds one thread at a time; the rest of the traffic runs on.
+    holding: AtomicBool,
+    passed_while_held: AtomicU64,
 }
 
 const ACTIVE: u8 = 0;
 const EXHAUSTED: u8 = 1;
 const EXPIRED: u8 = 2;
 const REMOVED: u8 = 3;
+/// Room for a site list in one reply, below the 4 MiB frame limit.
+const MAX_SITES_BYTES: usize = 3 << 20;
 
 impl PatchRt {
     fn tier(&self, jit_on: bool) -> Tier {
@@ -111,7 +125,7 @@ impl PatchRt {
             sites: self.progs.iter().map(|(o, _)| *o).collect(), state: self.state(), tier: self.tier(jit_on),
             evaluated: self.evaluated.load(Relaxed), matched: self.matched.load(Relaxed), emitted: self.emitted.load(Relaxed),
             outside_cohort: self.outside_cohort.load(Relaxed), sampled_out: self.sampled_out.load(Relaxed),
-            rate_limited: self.rate_limited.load(Relaxed),
+            rate_limited: self.rate_limited.load(Relaxed), passed_while_held: self.passed_while_held.load(Relaxed),
             expires_in_ms: self.expires.saturating_duration_since(now).as_millis() as u64, on_detach: self.spec.on_detach,
         }
     }
@@ -134,6 +148,7 @@ struct Boundary {
 struct SessionSlot { id: SessionId, name: String }
 
 type TreeProvider = Box<dyn Fn() -> Vec<ActorInfo> + Send + Sync>;
+type ArmMirror = Box<dyn Fn(u32, bool) + Send + Sync>;
 
 pub struct Agent {
     cfg: AgentConfig,
@@ -157,6 +172,11 @@ pub struct Agent {
     shutdown: AtomicBool,
     needs_rearm: AtomicBool,
     boundary_lost: AtomicU64,
+    arm_mirror: OnceLock<ArmMirror>,
+    /// Serializes writers of the armed bytes: `rearm` and a starting step.
+    arming: Mutex<()>,
+    pause: pause::Pauser,
+    clients: Mutex<BTreeMap<String, AttachedClient>>,
 }
 
 fn unix_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
@@ -195,6 +215,10 @@ impl Agent {
             shutdown: AtomicBool::new(false),
             needs_rearm: AtomicBool::new(false),
             boundary_lost: AtomicU64::new(0),
+            arm_mirror: OnceLock::new(),
+            arming: Mutex::new(()),
+            pause: pause::Pauser::default(),
+            clients: Mutex::new(BTreeMap::new()),
             cfg,
         });
         let weak = Arc::downgrade(&agent);
@@ -218,6 +242,16 @@ impl Agent {
         let _ = self.tree_provider.set(Box::new(f));
     }
 
+    /// A compiled program keeps its own armed bytes. This copies every change to them.
+    pub fn set_arm_mirror(&self, f: impl Fn(u32, bool) + Send + Sync + 'static) {
+        let _ = self.arm_mirror.set(Box::new(f));
+    }
+
+    fn set_armed(&self, site: usize, on: bool) {
+        self.armed[site].store(on as u8, Relaxed);
+        if let Some(mirror) = self.arm_mirror.get() { mirror(site as u32, on); }
+    }
+
     /// Register a backend semantic debug adapter. Automatically wrapped in
     /// `GuardedSemanticAdapter` so TenantVM isolation and capability checks
     /// are enforced on every request.
@@ -236,43 +270,55 @@ impl Agent {
     }
 
     /// Run every patch attached to `site`. Call only behind `armed`.
-    pub fn fire(&self, site: u32, ctx: &RequestCtx, fields: &[Value<'_>]) {
+    pub fn fire(&self, site: u32, ctx: &RequestCtx, fields: &[Value<'_>]) { self.fire_in(site, ctx, fields, &[], 0) }
+
+    /// `fire` with the guest call stack, innermost first, as (function, current) sites.
+    /// `depth` counts every frame, also those that `stack` leaves out.
+    /// May hold the calling thread when a breakpoint matches or its step ends here.
+    pub fn fire_in(&self, site: u32, ctx: &RequestCtx, fields: &[Value<'_>], stack: &[(u32, u32)], depth: usize) {
         let Some(slot) = self.site_patches.get(site as usize) else { return };
         // Never block a guest worker on a debugger write.
         let list = match slot.try_read() { Ok(l) => l.clone(), Err(_) => { self.dropped.fetch_add(1, Relaxed); return } };
         let Some(decl) = self.cfg.sites.iter().find(|s| s.ordinal == site) else { return };
-        for p in list.iter() { self.run_patch(p, decl, ctx, fields); }
+        let mut hit = None;
+        for p in list.iter() {
+            if self.run_patch(p, decl, ctx, fields) { hit.get_or_insert(p); }
+        }
+        if hit.is_some() || self.pause.stepping() { self.maybe_hold(hit, decl, ctx, fields, (stack, depth)); }
     }
 
-    fn run_patch(&self, p: &PatchRt, site: &SiteDecl, ctx: &RequestCtx, fields: &[Value<'_>]) {
-        if p.state.load(Relaxed) != ACTIVE { return; }
-        let Ok(i) = p.progs.binary_search_by_key(&site.ordinal, |(o, _)| *o) else { return };
+    /// True when a breakpoint matched.
+    fn run_patch(&self, p: &PatchRt, site: &SiteDecl, ctx: &RequestCtx, fields: &[Value<'_>]) -> bool {
+        if p.state.load(Relaxed) != ACTIVE { return false; }
+        let Ok(i) = p.progs.binary_search_by_key(&site.ordinal, |(o, _)| *o) else { return false };
         let prog = &p.progs[i].1;
         p.evaluated.fetch_add(1, Relaxed);
-        if !p.spec.cohort.contains(ctx, p.spec.salt) { p.outside_cohort.fetch_add(1, Relaxed); return; }
+        if !p.spec.cohort.contains(ctx, p.spec.salt) { p.outside_cohort.fetch_add(1, Relaxed); return false; }
         let env = Env { fields, ctx };
         if let Some(pred) = &prog.pred {
             let hit = match (self.jit_enabled.load(Relaxed), prog.jit.get()) {
                 (true, Some(c)) => c.eval(&env).truthy(),
                 _ => pred.eval_interpreted(&env).truthy(),
             };
-            if !hit { return; }
+            if !hit { return false; }
         }
         let m = p.matched.fetch_add(1, Relaxed) + 1;
-        if p.spec.sample_every > 1 && m % p.spec.sample_every as u64 != 0 { p.sampled_out.fetch_add(1, Relaxed); return; }
+        if p.spec.sample_every > 1 && m % p.spec.sample_every as u64 != 0 { p.sampled_out.fetch_add(1, Relaxed); return false; }
         match &p.spec.action {
-            Action::Count => return,
-            Action::Boundary => { self.observe_boundary(site, ctx, fields); return; }
-            Action::Trace | Action::Log { .. } => {}
+            Action::Count => return false,
+            Action::Boundary => { self.observe_boundary(site, ctx, fields); return false; }
+            Action::Trace | Action::Log { .. } | Action::Break { .. } => {}
         }
+        if matches!(p.spec.action, Action::Break { .. }) && p.holding.load(Relaxed) { p.passed_while_held.fetch_add(1, Relaxed); return false; }
         let sec = unix_ms() / 1000;
         if p.rate_window.swap(sec, Relaxed) != sec { p.rate_count.store(0, Relaxed); }
-        if p.rate_count.fetch_add(1, Relaxed) >= p.spec.rate_per_sec { p.rate_limited.fetch_add(1, Relaxed); return; }
+        if p.rate_count.fetch_add(1, Relaxed) >= p.spec.rate_per_sec { p.rate_limited.fetch_add(1, Relaxed); return false; }
         if p.emitted.fetch_add(1, Relaxed) >= p.spec.max_events {
             p.emitted.fetch_sub(1, Relaxed);
             if p.state.compare_exchange(ACTIVE, EXHAUSTED, Relaxed, Relaxed).is_ok() { self.rearm_async(); }
-            return;
+            return false;
         }
+        if matches!(p.spec.action, Action::Break { .. }) { return true; }
         let (message, level) = match (&p.spec.action, &prog.template) {
             (Action::Log { level, .. }, Some(t)) => (Some(t.render(&env)), Some(level.clone())),
             _ => (None, None),
@@ -283,6 +329,7 @@ impl Agent {
             seq: 0, unix_ms: unix_ms(), patch: p.id.clone(), site: site.ordinal, kind: site.kind,
             symbol: site.symbol.clone(), message, level, fields: fmap, ctx: ctx_json(ctx),
         });
+        false
     }
 
     fn push(&self, mut e: Event) {
@@ -382,14 +429,24 @@ impl Agent {
     /// session this connection opened, if any).
     pub fn handle(&self, req: Request, conn_session: &mut Option<String>) -> Reply {
         let err = |m: String| Reply::Error { message: m };
-        if let Request::Hello { version, client: _, token, session_secs } = req {
+        if let Request::Hello { version, client, token, session_secs, observer } = req {
             if version != ADP_VERSION { return err(format!("protocol version {version} unsupported (agent speaks {ADP_VERSION})")); }
             if let Some(expected) = self.token() {
                 if expected.is_empty() || !token.as_deref().is_some_and(|t| ct_eq(t, expected)) { return err("authentication failed".into()); }
             }
+            // A second session would hide the first one from the detach at the end of this connection.
+            if conn_session.as_ref().is_some_and(|mine| self.clients.lock().unwrap().contains_key(mine)) {
+                return err("this connection already has a session; detach first".into());
+            }
+            if observer {
+                return match self.open_observer(client) {
+                    Ok(name) => { *conn_session = Some(name.clone()); Reply::Hello { version: ADP_VERSION, build: self.cfg.build.clone(), session: name, session_expires_ms: 0 } }
+                    Err(e) => err(e),
+                };
+            }
             let secs = if session_secs == 0 { 120 } else { session_secs };
             return match self.open_session(Duration::from_secs(secs)) {
-                Ok((name, expires)) => { *conn_session = Some(name.clone()); Reply::Hello { version: ADP_VERSION, build: self.cfg.build.clone(), session: name, session_expires_ms: expires } }
+                Ok((name, expires)) => { self.note_client(&name, client, true); *conn_session = Some(name.clone()); Reply::Hello { version: ADP_VERSION, build: self.cfg.build.clone(), session: name, session_expires_ms: expires } }
                 Err(e) => err(e),
             };
         }
@@ -398,7 +455,9 @@ impl Agent {
             (Some(mine), Some(slot)) if slot.name == mine => self.controller.lock().unwrap().session_is_current(slot.id),
             _ => false,
         };
-        if !current { return err("no current debugger session (send hello first, or the session expired)".into()); }
+        let observer = !current && conn_session.as_deref().is_some_and(|mine| self.is_observer(mine));
+        if observer && !observer_may(&req) { return err("this connection only observes; the controlling debugger must make changes".into()); }
+        if !current && !observer { return err("no current debugger session (send hello first, or the session expired)".into()); }
         let now = Instant::now();
         match req {
             Request::Hello { .. } => unreachable!(),
@@ -406,10 +465,20 @@ impl Agent {
                 build: self.cfg.build.clone(), jit: self.jit_state(), sites: self.cfg.sites.len(),
                 armed_sites: self.armed.iter().filter(|a| a.load(Relaxed) != 0).count(),
                 patches: self.patches.lock().unwrap().len(), events_dropped: self.dropped.load(Relaxed),
+                breakpoints_allowed: self.cfg.allow_breakpoints, held_threads: self.pause.held(),
+                clients: self.clients.lock().unwrap().values().cloned().collect(),
             },
             Request::Sites { filter, limit } => {
                 let matching: Vec<&SiteDecl> = self.cfg.sites.iter().filter(|s| filter.as_ref().is_none_or(|f| f.matches(s))).collect();
-                Reply::Sites { total: matching.len(), sites: matching.into_iter().take(limit.min(5000)).cloned().collect() }
+                // A reply over the frame limit would end the connection, and with it every breakpoint.
+                let mut left = MAX_SITES_BYTES;
+                let fits = |s: &&SiteDecl| {
+                    let size = serde_json::to_string(s).map_or(usize::MAX, |t| t.len());
+                    let fits = size <= left;
+                    left = left.saturating_sub(size);
+                    fits
+                };
+                Reply::Sites { total: matching.len(), sites: matching.iter().copied().take(limit.min(5000)).take_while(fits).cloned().collect(), sources: self.cfg.sources.clone() }
             }
             Request::Apply { patch } => match self.apply(patch) {
                 Ok(r) => r,
@@ -478,6 +547,24 @@ impl Agent {
                     },
                 },
             },
+            Request::Identify { client } => {
+                if let Some(c) = conn_session.as_ref().and_then(|s| self.clients.lock().unwrap().get_mut(s).map(|c| { c.client = client_name(&client); })) { c }
+                Reply::Identified
+            }
+            Request::Stops { after_id, wait_ms } => Reply::Stops { stops: self.pause.stops(after_id, Duration::from_millis(wait_ms.min(MAX_WAIT_MS))) },
+            Request::Resume { stop_id } => {
+                let resumed = self.pause.resume(stop_id);
+                match stop_id { Some(id) if resumed.is_empty() => err(format!("no held thread with stop id {id}")), _ => Reply::Resumed { resumed } }
+            }
+            Request::Step { stop_id, mode, wait_ms } => match self.pause.step(stop_id, mode, Duration::from_millis(wait_ms.min(MAX_WAIT_MS))) {
+                Ok(stop) => Reply::Stepped { stop },
+                Err(e) => err(e),
+            },
+            Request::Evaluate { stop_id, expression } => match self.evaluate(stop_id, &expression) {
+                Ok(value) => Reply::Evaluated { value },
+                Err(e) => err(e),
+            },
+            Request::Ping if observer => Reply::Pong { session_expires_ms: 0 },
             Request::Ping => match self.renew_session(conn_session) {
                 Ok(expires) => Reply::Pong { session_expires_ms: expires },
                 Err(e) => err(e),
@@ -492,11 +579,11 @@ impl Agent {
     fn open_session(&self, d: Duration) -> Result<(String, u64), String> {
         let d = d.min(MAX_SESSION_DURATION);
         let g = self.generation.lock().unwrap().ok_or("agent is not listening")?;
+        // The sweeper may not have seen yet that the last lease ran out.
+        self.close_lapsed_session();
         let mut slot = self.session.lock().unwrap();
         let mut c = self.controller.lock().unwrap();
-        if let Some(s) = slot.as_ref() {
-            if c.session_is_current(s.id) { return Err("another debugger session is attached to this instance".into()); }
-        }
+        if slot.is_some() { return Err("another debugger session is attached to this instance".into()); }
         let id = c.record_authorized_session(g, d).map_err(|e| format!("cannot open session: {e:?}"))?;
         let name = format!("s{}-{}", self.session_serial.fetch_add(1, Relaxed) + 1, self.cfg.build.boot_id);
         *slot = Some(SessionSlot { id, name: name.clone() });
@@ -520,30 +607,50 @@ impl Agent {
     /// session-scoped patches; `Keep` patches live until their TTL.
     pub(crate) fn close_session(&self, conn_session: &mut Option<String>) -> Vec<String> {
         let Some(mine) = conn_session.take() else { return Vec::new() };
+        self.clients.lock().unwrap().remove(&mine);
         let mut slot = self.session.lock().unwrap();
         if slot.as_ref().is_some_and(|s| s.name == mine) {
             let s = slot.take().unwrap();
             self.controller.lock().unwrap().detach(s.id);
-            drop(slot);
-            return self.revert_session_patches();
+            // `slot` stays locked to the end: the next debugger may attach only when nothing
+            // of this session is left, or it would see old stops and lose its own breakpoints.
+            let reverted = self.revert_session_patches();
+            // Dead-man switch: no debugger, no held thread. A live step keeps
+            // every site armed, so steps end before the sites are rebuilt.
+            self.pause.release_all();
+            self.rearm();
+            return reverted;
         }
         Vec::new()
+    }
+
+    /// Detach a session whose lease ran out. True when there was one.
+    fn close_lapsed_session(&self) -> bool {
+        let lapsed = {
+            let slot = self.session.lock().unwrap();
+            slot.as_ref().filter(|s| !self.controller.lock().unwrap().session_is_current(s.id)).map(|s| s.name.clone())
+        };
+        let found = lapsed.is_some();
+        self.close_session(&mut { lapsed });
+        found
     }
 
     fn revert_session_patches(&self) -> Vec<String> {
         let mut map = self.patches.lock().unwrap();
         let ids: Vec<String> = map.values().filter(|p| p.spec.on_detach == OnDetach::Revert).map(|p| p.id.clone()).collect();
         for id in &ids { if let Some(p) = map.remove(id) { p.state.store(REMOVED, Relaxed); } }
-        drop(map);
-        self.rearm();
         ids
     }
 
     fn apply(&self, spec: PatchSpec) -> Result<Reply, String> {
         spec.validate()?;
+        if matches!(spec.action, Action::Break { .. }) && !self.cfg.allow_breakpoints {
+            return Err("this process was not started with breakpoints allowed (set ATTO_DEBUG_BREAK=1 when it starts); trace and log work without it".into());
+        }
+        let chosen = self.select_sites(&spec)?;
         let mut progs = Vec::new();
         for site in &self.cfg.sites {
-            if !spec.sites.iter().any(|sel| sel.matches(site)) { continue; }
+            if !chosen.contains(&site.ordinal) { continue; }
             let pred = spec.when.as_deref().map(|w| Program::predicate(w, site).map_err(|e| format!("site #{} {}: {e}", site.ordinal, site.symbol))).transpose()?;
             let template = match &spec.action {
                 Action::Log { template, .. } => Some(Template::compile(template, site).map_err(|e| format!("site #{} {}: {e}", site.ordinal, site.symbol))?),
@@ -559,7 +666,8 @@ impl Agent {
             id: id.clone(), expires: Instant::now() + Duration::from_secs(spec.ttl_secs), progs,
             state: AtomicU8::new(ACTIVE), evaluated: AtomicU64::new(0), matched: AtomicU64::new(0), emitted: AtomicU64::new(0),
             outside_cohort: AtomicU64::new(0), sampled_out: AtomicU64::new(0), rate_limited: AtomicU64::new(0),
-            rate_window: AtomicU64::new(0), rate_count: AtomicU32::new(0), spec,
+            rate_window: AtomicU64::new(0), rate_count: AtomicU32::new(0),
+            holding: AtomicBool::new(false), passed_while_held: AtomicU64::new(0), spec,
         });
         if self.jit_enabled.load(Relaxed) && self.jit_threshold.load(Relaxed) == 0 { rt.promote(); }
         let sites: Vec<u32> = rt.progs.iter().map(|(o, _)| *o).collect();
@@ -574,7 +682,11 @@ impl Agent {
             }
             if matches!(rt.spec.action, Action::Boundary) { self.boundary.lock().unwrap().monitoring = true; }
             let tier = rt.tier(self.jit_enabled.load(Relaxed));
-            if let Some(old) = map.insert(id.clone(), rt) { old.state.store(REMOVED, Relaxed); }
+            if let Some(old) = map.insert(id.clone(), rt) {
+                old.state.store(REMOVED, Relaxed);
+                // Still under the table's lock, so no thread can be held by the new one yet.
+                self.pause.release_patches(std::slice::from_ref(&id));
+            }
             drop(map);
             self.rearm();
             Ok(Reply::Applied { patch_id: id, sites, tier, replaced })
@@ -587,11 +699,14 @@ impl Agent {
         for i in &ids { if let Some(p) = map.remove(i) { p.state.store(REMOVED, Relaxed); } }
         drop(map);
         self.rearm();
+        self.pause.release_patches(&ids);
         ids
     }
 
     /// Rebuild per-site patch lists and armed bytes from the patch table.
     fn rearm(&self) {
+        // Taken before the table is read: a slower caller must not write an older table.
+        let _arming = self.arming.lock().unwrap();
         let map = self.patches.lock().unwrap();
         let mut per: Vec<Vec<Arc<PatchRt>>> = vec![Vec::new(); self.armed.len()];
         let mut boundary = false;
@@ -602,12 +717,14 @@ impl Agent {
         }
         drop(map);
         self.boundary.lock().unwrap().monitoring = boundary;
+        // A stepping thread needs every site until it stops.
+        let stepping = self.pause.stepping();
         for (i, v) in per.into_iter().enumerate() {
-            let on = !v.is_empty();
+            let on = stepping || !v.is_empty();
             // Disarm before swapping out, arm after swapping in.
-            if !on { self.armed[i].store(0, Relaxed); }
+            if !on { self.set_armed(i, false); }
             *self.site_patches[i].write().unwrap() = Arc::from(v);
-            if on { self.armed[i].store(1, Relaxed); }
+            if on { self.set_armed(i, true); }
         }
     }
 
@@ -618,27 +735,19 @@ impl Agent {
 
     fn sweep(&self) {
         let now = Instant::now();
-        let mut changed = self.needs_rearm.swap(false, Relaxed);
+        let mut changed = self.needs_rearm.swap(false, Relaxed) | self.pause.expire_steps(now);
         {
             let mut map = self.patches.lock().unwrap();
             let expired: Vec<String> = map.values().filter(|p| now >= p.expires).map(|p| p.id.clone()).collect();
-            for id in expired { if let Some(p) = map.remove(&id) { p.state.store(EXPIRED, Relaxed); changed = true; } }
+            for id in &expired { if let Some(p) = map.remove(id) { p.state.store(EXPIRED, Relaxed); changed = true; } }
+            if !expired.is_empty() { self.pause.release_patches(&expired); }
             if self.jit_enabled.load(Relaxed) {
                 let t = self.jit_threshold.load(Relaxed);
                 for p in map.values() { if p.evaluated.load(Relaxed) >= t { p.promote(); } }
             }
         }
         // Dead-man switch: a debugger that stops renewing its lease loses its session patches.
-        let lapsed = {
-            let slot = self.session.lock().unwrap();
-            match slot.as_ref() { Some(s) => !self.controller.lock().unwrap().session_is_current(s.id), None => false }
-        };
-        if lapsed {
-            let name = self.session.lock().unwrap().as_ref().map(|s| s.name.clone());
-            let mut n = name;
-            self.close_session(&mut n);
-            changed = false; // close_session rearmed
-        }
+        if self.close_lapsed_session() { changed = false; } // it rearmed
         if changed { self.rearm(); }
     }
 
@@ -680,7 +789,7 @@ impl Agent {
     }
 
     /// Stop background work (tests / orderly shutdown).
-    pub fn shutdown(&self) { self.shutdown.store(true, Relaxed); }
+    pub fn shutdown(&self) { self.shutdown.store(true, Relaxed); self.pause.release_all(); }
 }
 
 /// Bounded spin, then give up: a probe never parks a guest worker.
@@ -759,7 +868,7 @@ mod tests {
 
     fn hello(a: &Agent, secs: u64) -> Option<String> {
         let mut s = None;
-        match a.handle(Request::Hello { version: ADP_VERSION, client: "t".into(), token: None, session_secs: secs }, &mut s) {
+        match a.handle(Request::Hello { version: ADP_VERSION, client: "t".into(), token: None, session_secs: secs, observer: false }, &mut s) {
             Reply::Hello { .. } => s,
             r => panic!("{r:?}"),
         }
@@ -928,14 +1037,14 @@ mod tests {
         let a = agent(Capability::Dynamic);
         let mut none = None;
         assert!(matches!(a.handle(Request::Info, &mut none), Reply::Error { .. }));
-        assert!(matches!(a.handle(Request::Hello { version: 999, client: "x".into(), token: None, session_secs: 1 }, &mut none), Reply::Error { .. }));
+        assert!(matches!(a.handle(Request::Hello { version: 999, client: "x".into(), token: None, session_secs: 1, observer: false }, &mut none), Reply::Error { .. }));
         let mut cfg = AgentConfig::new(BuildIdentity::default(), sites());
         cfg.token = Some("s3cret".into());
         let t = Agent::new(cfg);
         t.enable().unwrap();
         let mut s = None;
-        assert!(matches!(t.handle(Request::Hello { version: ADP_VERSION, client: "x".into(), token: Some("s3cre".into()), session_secs: 5 }, &mut s), Reply::Error { .. }));
-        assert!(matches!(t.handle(Request::Hello { version: ADP_VERSION, client: "x".into(), token: Some("s3cret".into()), session_secs: 5 }, &mut s), Reply::Hello { .. }));
+        assert!(matches!(t.handle(Request::Hello { version: ADP_VERSION, client: "x".into(), token: Some("s3cre".into()), session_secs: 5, observer: false }, &mut s), Reply::Error { .. }));
+        assert!(matches!(t.handle(Request::Hello { version: ADP_VERSION, client: "x".into(), token: Some("s3cret".into()), session_secs: 5, observer: false }, &mut s), Reply::Hello { .. }));
         assert!(ct_eq("abc", "abc") && !ct_eq("abc", "abd") && !ct_eq("abc", "ab") && !ct_eq("", "a"));
     }
 
@@ -945,7 +1054,7 @@ mod tests {
         assert!(transport::serve(&a, &transport::Endpoint::Tcp("127.0.0.1:0".into())).is_err());
         assert!(a.enable().is_err());
         let mut s = None;
-        assert!(matches!(a.handle(Request::Hello { version: ADP_VERSION, client: "x".into(), token: None, session_secs: 5 }, &mut s), Reply::Error { .. }));
+        assert!(matches!(a.handle(Request::Hello { version: ADP_VERSION, client: "x".into(), token: None, session_secs: 5, observer: false }, &mut s), Reply::Error { .. }));
     }
 
     #[test]
@@ -983,6 +1092,10 @@ mod tests {
                 }
             })
         }).collect();
+        // Optimized, all the changes below can end before the first worker has started.
+        assert!(matches!(apply(&a, &mut s, PatchSpec::new(vec![SiteSelector::Ordinal(0)], Action::Count)), Reply::Applied { .. }));
+        let end = Instant::now() + Duration::from_secs(30);
+        while fired.load(Relaxed) == 0 { assert!(Instant::now() < end, "no worker fired"); std::thread::yield_now(); }
         for i in 0..300 {
             let mut p = PatchSpec::new(vec![SiteSelector::Ordinal(0)], Action::Trace);
             p.when = Some(format!("attempt != {}", i % 6));
@@ -994,7 +1107,6 @@ mod tests {
         }
         stop.store(true, Relaxed);
         for w in workers { w.join().unwrap(); }
-        assert!(fired.load(Relaxed) > 0);
         let Reply::Patches { patches } = a.handle(Request::Patches, &mut s) else { panic!() };
         for p in patches { assert!(p.matched <= p.evaluated && p.emitted <= p.matched); }
     }

@@ -76,8 +76,24 @@ follow the statements. An actor whose `receive` has no statement has no such row
 It writes nothing unless everything belongs together: the recording and the
 program of the build receipt, the receipt and the object of the compiler's map, the
 map and the statements of the recording, and the index and the source of the map.
-Every site must be in the index. A recording with a hot upgrade is refused,
-because an event stream has one build. A `catch` names the statement that caught;
+Every site must be in the index.
+
+After a hot upgrade, add the same three files for each code image that the program
+loaded, in the order of the `(image N)` in the timeline:
+
+```
+atto-debugger actor-capture NAME OUT/build-receipt.json \
+  v1.map.json v1.pins.json v1.probes.tsv v2.map.json v2.pins.json v2.probes.tsv \
+  < events.tsv > capture.tsv
+```
+
+Each version is another build, so its events are a stream of their own: its boot
+ends in the number of the image, as in `-2`. All streams of a run count with the same
+sequence numbers, so what looks like a gap in one is in another. Keep the pins of each
+version when you make them, because the index only has the newest source. A loaded
+image has no build receipt: it is the digest of its statements that ties it to its map.
+
+A `catch` names the statement that caught;
 the stream has no place for the one where the failure began. Nor does it say which
 message a `suspend` belongs to. A database that an older atto-debugger made refuses a
 stream with a kind that it did not know, such as `catch` or `suspend`: use a new one.

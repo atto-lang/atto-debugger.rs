@@ -14,6 +14,31 @@ target/debug/atto-debug demo-target --listen tcp:127.0.0.1:7420 &
 target/debug/atto-debug attach tcp:127.0.0.1:7420     # then: sites, trace, log, boundaries on, jit on, follow
 ```
 
+## Running the tests
+
+Rust tests need a Rust 1.82 or newer toolchain. They build and spawn the `atto-debugger` and `atto-debug` executables and bind loopback TCP ports; they do not contact any other host.
+
+```bash
+cargo test --workspace                                  # all crates, default features
+cargo test --all-features                               # core with artifact-binding and sqlite-store
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+`sqlite-store` builds bundled SQLite, so it needs a C compiler. CI also repeats `cargo test` in `--release`.
+
+The independent reference models next to the Rust tests are run directly:
+
+```bash
+node formal/summary_model.mjs                    # formal/*.mjs need Node 22 or newer
+python3 tests/actor_trace_lifecycle_model.py     # python3 only, no packages; CI repeats each with -O
+bash formal/run_native_probe_reference.sh        # needs bash, gcc, clang and nm
+z3 -smt2 formal/diagnostic-accounting-v1.smt2    # formal/*.smt2 need z3
+```
+
+The web console checks live in [`tests/e2e-web/`](tests/e2e-web/README.md) and need Node and Playwright browsers (`npm ci && npm run install:browsers && npm test`).
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) lists every command that gates a change, including each model and check not named above; the two `diagnostic-*` workflows run the z3 obligations. A skipped or zero-step run is not executed evidence.
+
 ## Goals
 
 - Rust-first shared diagnostic core, CLI, local web console and typed read-only MCP.

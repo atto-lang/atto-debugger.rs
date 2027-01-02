@@ -612,7 +612,8 @@ impl Agent {
         if slot.as_ref().is_some_and(|s| s.name == mine) {
             let s = slot.take().unwrap();
             self.controller.lock().unwrap().detach(s.id);
-            drop(slot);
+            // `slot` stays locked to the end: the next debugger may attach only when nothing
+            // of this session is left, or it would see old stops and lose its own breakpoints.
             let reverted = self.revert_session_patches();
             // Dead-man switch: no debugger, no held thread. A live step keeps
             // every site armed, so steps end before the sites are rebuilt.
@@ -1091,6 +1092,10 @@ mod tests {
                 }
             })
         }).collect();
+        // Optimized, all the changes below can end before the first worker has started.
+        assert!(matches!(apply(&a, &mut s, PatchSpec::new(vec![SiteSelector::Ordinal(0)], Action::Count)), Reply::Applied { .. }));
+        let end = Instant::now() + Duration::from_secs(30);
+        while fired.load(Relaxed) == 0 { assert!(Instant::now() < end, "no worker fired"); std::thread::yield_now(); }
         for i in 0..300 {
             let mut p = PatchSpec::new(vec![SiteSelector::Ordinal(0)], Action::Trace);
             p.when = Some(format!("attempt != {}", i % 6));
@@ -1102,7 +1107,6 @@ mod tests {
         }
         stop.store(true, Relaxed);
         for w in workers { w.join().unwrap(); }
-        assert!(fired.load(Relaxed) > 0);
         let Reply::Patches { patches } = a.handle(Request::Patches, &mut s) else { panic!() };
         for p in patches { assert!(p.matched <= p.evaluated && p.emitted <= p.matched); }
     }

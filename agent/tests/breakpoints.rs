@@ -430,3 +430,30 @@ fn a_large_site_list_fits_in_one_reply() {
     assert!(*total == 4_000 && !sites.is_empty() && sites.len() < 4_000, "{}", sites.len());
     write_frame(&mut Vec::new(), &Envelope { id: 1, body: reply }).unwrap();
 }
+
+#[test]
+fn the_next_debugger_attaches_after_the_cleanup() {
+    let a = agent(true);
+    let guest = Guest::start(&a, 2);
+    for round in 0..200 {
+        let mut old = Debugger::attach(&a);
+        old.break_at("shop.atto:7");
+        old.break_at("shop.atto:3");
+        old.wait_stop();
+        let next = { let a = a.clone(); std::thread::spawn(move || loop {
+            if let Ok(mut d) = Debugger::open(&a, 60, false) {
+                let Reply::Patches { patches } = d.ask(Request::Patches) else { panic!() };
+                let stops = d.stops(0, 0).len();
+                let own = d.break_at("shop.atto:8").len();
+                // Time for a late cleanup to take the new breakpoint away.
+                std::thread::yield_now();
+                let Reply::Patches { patches: kept } = d.ask(Request::Patches) else { panic!() };
+                d.ask(Request::Detach);
+                return (patches.len(), stops, own, kept.len());
+            }
+        }) };
+        assert!(matches!(old.ask(Request::Detach), Reply::Detached { .. }));
+        assert_eq!(next.join().unwrap(), (0, 0, 1, 1), "round {round}");
+    }
+    guest.finish();
+}

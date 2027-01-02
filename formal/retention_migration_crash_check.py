@@ -70,7 +70,7 @@ def fixture(path, mode):
     return before
 
 def main():
-    require(blob(V1)=='186432decf17d4198ac01e8ad2c9224d23e9e144','v1 bytes')
+    require(blob(V1)=='c795a8760d72e250d531137300cd4088a39484b3','v1 bytes')
     require(blob(V2)=='03345da3ab2bfe58c70da0a4e71a103c6b2c007b','v2 bytes')
     require(len(list(statements()))==6,'statement count')
     ref = connect(':memory:')

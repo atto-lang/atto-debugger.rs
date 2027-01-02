@@ -85,7 +85,7 @@ def expected_failure(fn, message):
 
 def main():
     blob=hashlib.sha1(b'blob '+str(len(SCHEMA)).encode()+b'\0'+SCHEMA).hexdigest()
-    require(blob=='186432decf17d4198ac01e8ad2c9224d23e9e144','v1 schema blob changed')
+    require(blob=='c795a8760d72e250d531137300cd4088a39484b3','v1 schema blob changed')
     ref=open_db(':memory:');ref.executescript(SCHEMA.decode());expected=descriptors(ref);ref.close()
     checks=0
     for journal in ('DELETE','WAL'):

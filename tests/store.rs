@@ -164,6 +164,10 @@ fn older_store(newer: &str, kind: &str) {
     old.ingest(row("b",0,"a",0).as_bytes()).unwrap();
     assert!(old.ingest(caught.as_bytes()).is_err());
     assert_eq!(old.timeline("i","b","a",0,None,10).unwrap().len(), 1);
+    // The explicit migration keeps its rows, and what it takes stays the same.
+    old.migrate_retention_ledger().unwrap();
+    assert_eq!(old.timeline("i","b","a",0,None,10).unwrap().len(), 1);
+    assert!(old.ingest(caught.as_bytes()).is_err());
     drop(old);
     assert_eq!(Store::open_read_only(&path).unwrap().timeline("i","b","a",0,None,10).unwrap().len(), 1);
     let mut new = Store::memory().unwrap();

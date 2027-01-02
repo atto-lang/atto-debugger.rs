@@ -69,13 +69,19 @@ above: both compilers give a statement the same key and position.
 
 `NAME` is yours: it tells instances of the program apart. One run is one boot. In
 `probes.tsv`, each row is a probe number, the file and the site key, which
-AttoIndex and AttoCoverage use too.
+AttoIndex and AttoCoverage use too. A receive, a restart and an end happen between
+statements, so they name the function, for example `Counter.receive/1`. These rows
+follow the statements. An actor whose `receive` has no statement has no such row.
 
 It writes nothing unless everything belongs together: the recording and the
 program of the build receipt, the receipt and the object of the compiler's map, the
 map and the statements of the recording, and the index and the source of the map.
 Every site must be in the index. A recording with a hot upgrade is refused,
-because an event stream has one build. The limit is 10,000 events and 1 MiB.
+because an event stream has one build. A `catch` names the statement that caught;
+the stream has no place for the one where the failure began. Nor does it say which
+message a `suspend` belongs to. A database that an older atto-debugger made refuses a
+stream with a kind that it did not know, such as `catch` or `suspend`: use a new one.
+The limit is 10,000 events and 1 MiB.
 
 ## Reading the output
 
@@ -88,7 +94,21 @@ because an event stream has one build. The limit is 10,000 events and 1 MiB.
   `integer overflow`, `division by zero`, `shift count out of range`,
   `index out of bounds`, or `unclassified`, such as calls that are nested too
   deeply. It is where the failure began, also in a function that the actor
-  called. Otherwise nobody noted it. Failures in `main` are not recorded.
+  called. Otherwise nobody noted it. A failure of `main` is shown in the same way,
+  and the actors that it ended follow as `cancelled`. Older runtimes do not
+  record it.
+- `caught: integer overflow from FILE:LINE:COLUMN` is a failure that the program went
+  on from, in a `catch` or after `trap!`. The first place is where it began, and the
+  one at the end of the line is the `try` or the `trap!`. It does not count as a
+  failure. Only a program that atto-source.cranelift compiled for debugging says
+  this, with a runtime that writes version 4 of the format.
+- `waits in receive 0` and `goes on in receive 0` are the start and the end of a wait
+  while the actor handles message 0. Other messages can come in between. Without
+  `in receive`, a hook or `main` waits. `never went on` is a wait that was given up, for
+  example because its actor restarted or ended. An actor that failed or ends can go on
+  only to run its cleanup. The place is the statement with the `await`, if
+  atto-source.cranelift compiled the program for debugging. This needs a runtime that
+  writes version 5 of the format. Tasks inside actors are not recorded.
 - An actor can have mail before its `spawn`: a reserved slot takes messages.
 - `(image 2)` follows an event of an actor that ran a newer version of its code.
 

@@ -33,7 +33,10 @@
     "stop",
     "cancel",
     "mailbox_pressure",
-    "scheduler_delay"
+    "scheduler_delay",
+    "catch",
+    "suspend",
+    "resume"
   ],
   "evidence": {
     "provenance": "unverified",

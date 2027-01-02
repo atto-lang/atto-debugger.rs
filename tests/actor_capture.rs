@@ -21,7 +21,8 @@ fn sha(text: &str) -> String { format!("{:x}", Sha256::digest(text.as_bytes())) 
 fn every_event_names_the_build_and_its_site() {
     let made = capture(EVENTS, RECEIPT, MAP, PINS).unwrap();
     let summary = summarize_v1(made.events.as_bytes()).unwrap();
-    assert_eq!((summary.events, summary.streams, summary.builds, summary.gap_intervals, summary.site_observations), (12, 1, 1, 0, 6));
+    // This map is from before compilers listed every statement. It has none of Sink.
+    assert_eq!((summary.events, summary.streams, summary.builds, summary.gap_intervals, summary.site_observations), (12, 1, 1, 0, 8));
     let rows: Vec<Vec<_>> = made.events.lines().map(|line| line.split('\t').collect()).collect();
     let program = EVENTS.lines().nth(1).unwrap().split('\t').nth(2).unwrap();
     let pins: serde_json::Value = serde_json::from_str(PINS).unwrap();
@@ -38,6 +39,30 @@ fn every_event_names_the_build_and_its_site() {
     let id = |made: &ActorCapture, column| made.events.split('\t').nth(column).unwrap().to_owned();
     assert!(id(&again, 2) != id(&made, 2) && id(&again, 3) == id(&made, 3));
     assert!(id(&other, 2) == id(&made, 2) && id(&other, 3) != id(&made, 3));
+}
+
+/// A turn, an end and a restart belong to no statement, but to `receive`.
+#[test]
+fn what_happens_between_statements_names_the_receive_function() {
+    let made = capture(fixture!("breaker.tsv"), fixture!("breaker.receipt.json"), fixture!("breaker.map.json"), fixture!("breaker.pins.json")).unwrap();
+    let rows: Vec<Vec<_>> = made.probe_map.lines().skip(1).map(|row| row.split('\t').collect()).collect();
+    let (last, sites) = rows.split_last().unwrap();
+    assert_eq!(last[1..], ["breaker.atto", "Breaker.receive/1"]);
+    assert!(last[0] == sites.len().to_string() && sites.iter().all(|row| row[2].contains("/site/")));
+    let mut seen = 0;
+    for event in made.events.lines().map(|line| line.split('\t').collect::<Vec<_>>()) {
+        if ["receive", "restart", "stop", "cancel"].contains(&event[10]) {
+            assert_eq!(event[11], last[0], "{event:?}");
+            seen += 1;
+        } else {
+            assert_ne!(event[11], last[0], "{event:?}");
+        }
+    }
+    assert!(seen > 11);
+    // The name of an actor that the compiler's map does not have leads nowhere.
+    let other = capture(&fixture!("breaker.tsv").replace("\tBreaker\t", "\tOther\t"), fixture!("breaker.receipt.json"), fixture!("breaker.map.json"), fixture!("breaker.pins.json")).unwrap();
+    assert!(!other.probe_map.contains("receive/1\n"));
+    assert!(other.events.lines().filter(|line| line.contains("\treceive\t")).all(|line| line.ends_with("\t-")));
 }
 
 /// Where an actor failed leads to AttoIndex too.

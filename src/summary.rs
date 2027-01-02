@@ -6,7 +6,7 @@ const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_EVENTS: usize = 10_000;
 const KINDS: &[&str] = &[
     "spawn", "send", "receive", "throw", "raise", "panic_notice",
-    "restart", "stop", "cancel", "mailbox_pressure", "scheduler_delay",
+    "restart", "stop", "cancel", "mailbox_pressure", "scheduler_delay", "catch", "suspend", "resume",
 ];
 
 #[derive(Debug, Default, PartialEq, Eq)]

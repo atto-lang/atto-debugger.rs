@@ -1,0 +1,4 @@
+actors=1 events=29 dropped=0 complete=true
+actor	state	spawned_by	incarnation	sent	received	unreceived	refused	failures	dropped
+main	-	-	1	8	0	-	0	0	0
+Careful#1	stopped	main	2	0	8	0	0	1	0

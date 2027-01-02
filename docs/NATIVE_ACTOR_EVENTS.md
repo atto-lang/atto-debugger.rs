@@ -77,7 +77,9 @@ It writes nothing unless everything belongs together: the recording and the
 program of the build receipt, the receipt and the object of the compiler's map, the
 map and the statements of the recording, and the index and the source of the map.
 Every site must be in the index. A recording with a hot upgrade is refused,
-because an event stream has one build. The limit is 10,000 events and 1 MiB.
+because an event stream has one build. A `catch` names the statement that caught;
+the stream has no place for the one where the failure began. A database that an
+older atto-debugger made refuses a stream with a `catch`: use a new one. The limit is 10,000 events and 1 MiB.
 
 ## Reading the output
 
@@ -93,6 +95,11 @@ because an event stream has one build. The limit is 10,000 events and 1 MiB.
   called. Otherwise nobody noted it. A failure of `main` is shown in the same way,
   and the actors that it ended follow as `cancelled`. Older runtimes do not
   record it.
+- `caught: integer overflow from FILE:LINE:COLUMN` is a failure that the program went
+  on from, in a `catch` or after `trap!`. The first place is where it began, and the
+  one at the end of the line is the `try` or the `trap!`. It does not count as a
+  failure. Only a program that atto-source.cranelift compiled for debugging says
+  this, with a runtime that writes version 4 of the format.
 - An actor can have mail before its `spawn`: a reserved slot takes messages.
 - `(image 2)` follows an event of an actor that ran a newer version of its code.
 

@@ -1,0 +1,34 @@
+atto-actor-events-v4
+image	1	b02c6fd50c5657456daf97e5bb33961cc656c777b8bf855c88405d56a715b840	b6ad16dc0fee6a16b220727dcd28d96d56ee445b4dacf6332ea43a8fc4c44374
+actor	0	main	10	0
+actor	1	Careful	19	0
+event	0	0	1	1	spawn	1	-	39	-	-
+event	1	0	1	1	send	1	0	42	-	-
+event	2	0	1	1	send	1	1	42	-	-
+event	3	0	1	1	send	1	2	42	-	-
+event	4	0	1	1	send	1	3	42	-	-
+event	5	0	1	1	send	1	4	42	-	-
+event	6	0	1	1	send	1	5	42	-	-
+event	7	0	1	1	send	1	6	42	-	-
+event	8	0	1	1	send	1	7	42	-	-
+event	9	0	1	1	catch	-	-	44	division_by_zero	45
+event	10	1	1	1	receive	-	0	-	-	-
+event	11	1	1	1	receive	-	1	-	-	-
+event	12	1	1	1	catch	-	-	12	throw	49
+event	13	1	1	1	receive	-	2	-	-	-
+event	14	1	1	1	catch	-	-	35	overflow	36
+event	15	1	1	1	receive	-	3	-	-	-
+event	16	1	1	1	catch	-	-	20	division_by_zero	21
+event	17	1	1	1	panic_notice	-	-	3	panic	-
+event	18	1	2	1	restart	-	-	-	-	-
+event	19	1	2	1	receive	-	4	-	-	-
+event	20	1	2	1	catch	-	-	57	throw	51
+event	21	1	2	1	receive	-	5	-	-	-
+event	22	1	2	1	catch	-	-	23	division_by_zero	24
+event	23	1	2	1	catch	-	-	22	throw	25
+event	24	1	2	1	receive	-	6	-	-	-
+event	25	1	2	1	catch	-	-	9	throw	53
+event	26	1	2	1	receive	-	7	-	-	-
+event	27	1	2	1	catch	-	-	28	throw	55
+event	28	1	2	1	stop	-	-	-	-	-
+end	29
